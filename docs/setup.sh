@@ -15,9 +15,12 @@
 #   --service          on Linux with systemd, also set up the deployer service
 #   --no-service       never touch the systemd service
 #   --purge            on uninstall, also delete /etc/deployer and /var/lib/deployer
+#   --require-signature  refuse to install unless cosign verified the release signature
 #   -y, --yes          assume "yes" to every question
 #
 # Every archive is checked against the release's SHA256SUMS.txt before it is installed.
+# Releases after v0.2.4 also sign SHA256SUMS.txt with Sigstore (keyless, from the
+# release workflow); when cosign is installed the signature is verified first.
 
 set -eu
 
@@ -34,7 +37,13 @@ ACTION=""
 ASSUME_YES=0
 SERVICE_MODE="ask"
 PURGE=0
+REQUIRE_SIGNATURE="${DEPLOYER_REQUIRE_SIGNATURE:-0}"
 TMP_DIR=""
+
+# The last release published without a signature. Anything newer must be signed:
+# a missing signature on it is treated as tampering, not as an old release.
+LAST_UNSIGNED="0.2.4"
+OIDC_ISSUER="https://token.actions.githubusercontent.com"
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -65,6 +74,7 @@ Options:
   --service          on Linux with systemd, also set up the deployer service
   --no-service       never touch the systemd service
   --purge            on uninstall, also delete /etc/deployer and /var/lib/deployer
+  --require-signature  refuse to install unless cosign verified the release signature
   -y, --yes          assume "yes" to every question
 EOF_USAGE
 }
@@ -111,6 +121,7 @@ while [ $# -gt 0 ]; do
     --service) SERVICE_MODE="yes" ;;
     --no-service) SERVICE_MODE="no" ;;
     --purge) PURGE=1 ;;
+    --require-signature) REQUIRE_SIGNATURE=1 ;;
     -y|--yes) ASSUME_YES=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "unknown argument: $1" ;;
@@ -247,6 +258,69 @@ resolve_version() {
   fi
 }
 
+# version_gt A B: true when release A (X.Y.Z, optional leading v) is newer than B.
+version_gt() {
+  _a="${1#v}"; _b="${2#v}"
+  awk -v a="$_a" -v b="$_b" 'BEGIN {
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) {
+      if (x[i] + 0 > y[i] + 0) exit 0
+      if (x[i] + 0 < y[i] + 0) exit 1
+    }
+    exit 1
+  }'
+}
+
+# Verifies the Sigstore signature of SHA256SUMS.txt in $1 for release $VERSION.
+verify_signature() {
+  _dir="$1"
+  _bundle="${_dir}/SHA256SUMS.txt.sigstore.json"
+  _url="https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS.txt.sigstore.json"
+
+  if ! download "$_url" "$_bundle" 2>/dev/null; then
+    rm -f "$_bundle"
+    if version_gt "$VERSION" "$LAST_UNSIGNED"; then
+      die "${VERSION} has no signature (SHA256SUMS.txt.sigstore.json); refusing to install a release that should be signed"
+    fi
+    [ "$REQUIRE_SIGNATURE" = "1" ] && die "${VERSION} was published before releases were signed (--require-signature)"
+    warn "${VERSION} was published before releases were signed; only the checksum is checked"
+    return 0
+  fi
+
+  if ! command -v cosign >/dev/null 2>&1; then
+    [ "$REQUIRE_SIGNATURE" = "1" ] && die "cosign is not installed; it is needed with --require-signature"
+    warn "cosign is not installed: the release signature is not verified, only the checksum"
+    info "${C_DIM}Install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) to verify it.${C_RESET}"
+    return 0
+  fi
+
+  step "Verifying the release signature"
+  # Signed by this repository's release workflow, from main (dispatched release)
+  # or from this release's own tag.
+  _escaped="$(printf '%s' "$VERSION" | sed 's/[.+]/\\&/g')"
+  _identity="^https://github\.com/jgermade/deploymatic/\.github/workflows/release\.yml@refs/(heads/main|tags/${_escaped})\$"
+  if cosign verify-blob \
+      --bundle "$_bundle" \
+      --certificate-identity-regexp "$_identity" \
+      --certificate-oidc-issuer "$OIDC_ISSUER" \
+      "${_dir}/SHA256SUMS.txt" >/dev/null 2>"${_dir}/cosign.log"; then
+    ok "signed by the ${REPO} release workflow"
+    return 0
+  fi
+  # cosign 2.x needs to be told about the bundle format cosign 3 writes.
+  if cosign verify-blob \
+      --new-bundle-format \
+      --bundle "$_bundle" \
+      --certificate-identity-regexp "$_identity" \
+      --certificate-oidc-issuer "$OIDC_ISSUER" \
+      "${_dir}/SHA256SUMS.txt" >/dev/null 2>>"${_dir}/cosign.log"; then
+    ok "signed by the ${REPO} release workflow"
+    return 0
+  fi
+  sed 's/^/  /' "${_dir}/cosign.log" >&2 || true
+  die "the signature of SHA256SUMS.txt does not verify; not installing"
+}
+
 install_binary() {
   resolve_version
   _archive="${BIN_NAME}-${VERSION}-${TARGET}.tar.gz"
@@ -258,6 +332,8 @@ install_binary() {
     || die "download failed: ${_base}/${_archive}"
   download "${_base}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt" \
     || die "download failed: ${_base}/SHA256SUMS.txt"
+
+  verify_signature "$TMP_DIR"
 
   step "Verifying the checksum"
   _expected="$(awk -v f="$_archive" '$2 == f || $2 == "*" f { print $1 }' "${TMP_DIR}/SHA256SUMS.txt" | head -n 1)"

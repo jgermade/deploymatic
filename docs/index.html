@@ -50,7 +50,7 @@
             <a class="btn primary" href="#start">Get started</a>
             <a class="btn ghost" href="https://github.com/jgermade/deploymatic/releases/latest">Download the latest release</a>
           </div>
-          <p class="fine">Linux x86_64 and arm64 · macOS Apple silicon · SHA-256 checksums with every release</p>
+          <p class="fine">Linux x86_64 and arm64 · macOS Apple silicon · Sigstore-signed checksums · container image on GHCR</p>
         </div>
         <figure class="hero-shot">
           <img src="img/dashboard.webp" width="1920" height="1200" alt="The DeployMatic dashboard: deployment counts, recent deploys per environment and an activity feed." />
@@ -186,7 +186,7 @@
         <div class="steps">
           <div class="step">
             <h3><span>1</span> Install</h3>
-            <p>The setup script picks the archive for your platform from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a>, checks it against <code>SHA256SUMS.txt</code> and installs <code>/usr/local/bin/deployer</code>. On Linux it can also set up the systemd service.</p>
+            <p>The setup script picks the archive for your platform from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a>, checks it against <code>SHA256SUMS.txt</code> (and its Sigstore signature, when <code>cosign</code> is installed) and installs <code>/usr/local/bin/deployer</code>. On Linux it can also set up the systemd service.</p>
 <pre class="code small"><code>curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh</code></pre>
           </div>
           <div class="step">
@@ -202,7 +202,7 @@
         </div>
         <div class="setup-ops">
           <h3>Install, reinstall, update or uninstall</h3>
-          <p>Run with no arguments for an interactive menu, or name the action to skip it. Every download is verified against the release checksums; configuration and data are only deleted with <code>--purge</code>.</p>
+          <p>Run with no arguments for an interactive menu, or name the action to skip it. Every download is verified against the release checksums, and the checksums against the release workflow's Sigstore signature when <code>cosign</code> is installed (<code>--require-signature</code> makes it mandatory); configuration and data are only deleted with <code>--purge</code>.</p>
 <pre class="code small"><code>curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- install --service
 curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update
 curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- reinstall --version v0.2.1
