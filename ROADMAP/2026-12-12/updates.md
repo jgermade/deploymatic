@@ -34,7 +34,7 @@ the admin panel, without giving the web process the right to replace its own bin
   `SHA256SUMS.txt.sigstore.json`. Signer identity: this repository's
   `release.yml` at `refs/heads/main` (dispatched release) or `refs/tags/vX.Y.Z`.
 - `setup.sh` verifies the bundle when `cosign` is installed and refuses an invalid one.
-  Releases newer than v0.2.3 without a bundle are refused (no silent downgrade to
+  Releases newer than v0.2.4 without a bundle are refused (no silent downgrade to
   checksum-only); `--require-signature` also refuses when `cosign` is missing.
 - The release also publishes a multi-arch image (`linux/amd64`, `linux/arm64`, native
   builds pushed by digest) to `ghcr.io/jgermade/deploymatic`, tagged with the release

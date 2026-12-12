@@ -95,7 +95,7 @@ Admin → Version. Set `DEPLOYER_UPDATE_CHECK=off` to disable the check.
 
 ### Verifying a release
 
-Releases after v0.2.3 are signed with [Sigstore](https://www.sigstore.dev/) by the
+Releases after v0.2.4 are signed with [Sigstore](https://www.sigstore.dev/) by the
 release workflow itself (keyless: no signing key exists to leak). `SHA256SUMS.txt` comes
 with `SHA256SUMS.txt.sigstore.json`; `setup.sh` verifies it when `cosign` is installed
 and refuses a newer release without a signature. By hand:
@@ -113,7 +113,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 - **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your
   config at `/etc/deployer/deployer.yaml` (and optional secrets in
   `/etc/deployer/env`), and install [`deploy/deployer.service`](deploy/deployer.service).
-- **Docker**: from the first release after v0.2.3, each release publishes a signed multi-arch image
+- **Docker**: from the first release after v0.2.4, each release publishes a signed multi-arch image
   (`linux/amd64`, `linux/arm64`) to `ghcr.io/jgermade/deploymatic`, tagged with the
   release and `latest`. Its digest is in the release's `IMAGE.txt`; run it by digest and
   verify it first:

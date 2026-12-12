@@ -19,7 +19,7 @@
 #   -y, --yes          assume "yes" to every question
 #
 # Every archive is checked against the release's SHA256SUMS.txt before it is installed.
-# Releases after v0.2.3 also sign SHA256SUMS.txt with Sigstore (keyless, from the
+# Releases after v0.2.4 also sign SHA256SUMS.txt with Sigstore (keyless, from the
 # release workflow); when cosign is installed the signature is verified first.
 
 set -eu
@@ -42,7 +42,7 @@ TMP_DIR=""
 
 # The last release published without a signature. Anything newer must be signed:
 # a missing signature on it is treated as tampering, not as an old release.
-LAST_UNSIGNED="0.2.3"
+LAST_UNSIGNED="0.2.4"
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 
 # ---------------------------------------------------------------------------
