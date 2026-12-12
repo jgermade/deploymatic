@@ -72,7 +72,8 @@
       <a :if="info.release_url" class="btn ghost sm" :href="info.release_url" target="_blank" rel="noopener noreferrer">Release notes</a>
     </div>
     <p class="muted version-note">
-      Running in a container: rebuild or pull the image for the new release and replace the
+      Running in a container: pull <code>ghcr.io/jgermade/deploymatic</code> by the digest in the
+      release's <code>IMAGE.txt</code> (verify it with <code>cosign verify</code>) and replace the
       container. Do not let DeployMatic deploy its own release: the deploy would stop the process
       running it.
     </p>

@@ -85,19 +85,46 @@ curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
 `/usr/local/bin/deployer` (Linux x86_64/arm64, macOS Apple silicon). Every archive is
 checked against the release's `SHA256SUMS.txt`. Pass the action to skip the menu, e.g.
 `… | sh -s -- update`; see `sh setup.sh --help` for `--version`, `--prefix`,
-`--service` (systemd unit, user and `/etc/deployer`), `--purge` and `--yes`.
+`--service` (systemd unit, user and `/etc/deployer`), `--purge`, `--require-signature`
+and `--yes`.
 
 `deployer --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`
 redirect; nothing is downloaded). Owners see a notice and the update command under
 Admin → Version. Set `DEPLOYER_UPDATE_CHECK=off` to disable the check.
 
+### Verifying a release
+
+Releases after v0.2.3 are signed with [Sigstore](https://www.sigstore.dev/) by the
+release workflow itself (keyless: no signing key exists to leak). `SHA256SUMS.txt` comes
+with `SHA256SUMS.txt.sigstore.json`; `setup.sh` verifies it when `cosign` is installed
+and refuses a newer release without a signature. By hand:
+
+```bash
+cosign verify-blob --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/jgermade/deploymatic/\.github/workflows/release\.yml@refs/(heads/main|tags/v.*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
 ## Deployment
 
 - **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your
   config at `/etc/deployer/deployer.yaml` (and optional secrets in
   `/etc/deployer/env`), and install [`deploy/deployer.service`](deploy/deployer.service).
-- **Docker**: build with `docker build -t deployer .` and mount `/etc/deployer`
+- **Docker**: from the first release after v0.2.3, each release publishes a signed multi-arch image
+  (`linux/amd64`, `linux/arm64`) to `ghcr.io/jgermade/deploymatic`, tagged with the
+  release and `latest`. Its digest is in the release's `IMAGE.txt`; run it by digest and
+  verify it first:
+
+  ```bash
+  cosign verify ghcr.io/jgermade/deploymatic@sha256:<digest> \
+    --certificate-identity-regexp '^https://github\.com/jgermade/deploymatic/\.github/workflows/release\.yml@refs/(heads/main|tags/v.*)$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
+
+  Or build it yourself with `docker build -t deployer .`. Mount `/etc/deployer`
   (read-only config + cosign binary if needed) and `/var/lib/deployer` (SQLite
   database).
 

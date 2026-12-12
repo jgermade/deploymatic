@@ -26,6 +26,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # cosign used to sign the release checksums and the container image.
+  COSIGN_VERSION: v3.1.6
 
 jobs:
   prepare:
@@ -198,10 +200,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Keyless signing: cosign exchanges this job's OIDC token for a short-lived
+      # Sigstore certificate naming this workflow; no signing key is stored anywhere.
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # Only the release archives, not the container image digests.
+          pattern: deployer-*
           merge-multiple: true
       - name: Combine checksums
         shell: bash
@@ -210,6 +217,25 @@ jobs:
           cd artifacts
           cat *.sha256 | sort -k2 > SHA256SUMS.txt
           rm -f *.sha256
+      - name: Install cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Built from the pinned module version; go.sum and the Go checksum
+          # database verify the source.
+          GOBIN="${RUNNER_TEMP}/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+      - name: Sign SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          cosign verify-blob \
+            --bundle SHA256SUMS.txt.sigstore.json \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS.txt
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -219,3 +245,125 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "deployer ${TAG}" \
             --generate-notes
+
+  # Container image: one native build per architecture, pushed by digest, then
+  # joined into one multi-arch index that is tagged and signed.
+  image:
+    if: needs.prepare.outputs.should_publish == 'true'
+    needs: [prepare, build]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image name
+        id: name
+        shell: bash
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "${GITHUB_OUTPUT}"
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.ref }}
+            org.opencontainers.image.licenses=MIT OR Apache-2.0
+      - name: Export digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected digest ${DIGEST}"; exit 1; }
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  image-publish:
+    needs: [prepare, image, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: image-digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Install cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+      - name: Create the multi-arch index, sign it and attach its digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sources=()
+          for f in "${RUNNER_TEMP}/digests"/*; do
+            d="$(basename "$f")"
+            [[ "$d" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::unexpected digest file $d"; exit 1; }
+            sources+=("${IMAGE}@sha256:${d}")
+          done
+          [[ "${#sources[@]}" -eq 2 ]] || { echo "::error::expected 2 platform digests, got ${#sources[@]}"; exit 1; }
+
+          docker buildx imagetools create -t "${IMAGE}:${TAG}" -t "${IMAGE}:latest" "${sources[@]}"
+          DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected index digest ${DIGEST}"; exit 1; }
+
+          # Sign the index by digest, never by tag.
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${IMAGE}@${DIGEST}" > /dev/null
+
+          echo "${IMAGE}@${DIGEST}" > IMAGE.txt
+          gh release upload "${TAG}" IMAGE.txt --repo "${GITHUB_REPOSITORY}"
+          {
+            echo "### Container image"
+            echo
+            echo "\`${IMAGE}@${DIGEST}\` (tags \`${TAG}\`, \`latest\`), signed with cosign."
+          } >> "${GITHUB_STEP_SUMMARY}"

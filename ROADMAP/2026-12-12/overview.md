@@ -88,15 +88,19 @@ an explicit **4-stage pipeline**:
     `DEPLOYER_UPDATE_CHECK=off`), an owner banner and an Admin → Version page with the
     update command. Nothing is downloaded or installed by the server.
   - Phases 2 and 3 are planned in [updates.md](updates.md).
+- **Updates, phase 2: signed releases (done, 2026-12-12)**:
+  - Keyless Sigstore signature of `SHA256SUMS.txt`, verified by `setup.sh`.
+  - A signed multi-arch container image on GHCR, by digest.
+  - First exercised by the next release.
 - **Next**:
   - Webhook target options (headers, method, payload template). Pending user approval,
     because they change the config schema.
   - Deciding whether the server should reject shared targets.
   - External smoke tests: `cosign`, a live Kubernetes/Helm cluster, AWS S3/CloudFront,
     and a live GitHub App with the Release asset wait.
-  - Signed releases, then the one-click update for systemd installs (see
-    [updates.md](updates.md)). Both need approval: the first changes
-    `.github/workflows/release.yml`.
+  - Cut a release to validate the signing and image jobs, and make the GHCR package
+    public.
+  - The one-click update for systemd installs (see [updates.md](updates.md)).
 
 ## Schedule
 
@@ -117,6 +121,7 @@ gantt
     Webhook target options (needs approval)         :p6a, 2026-12-13, 2d
     Shared-target policy decision                   :p6b, 2026-12-13, 1d
     External smoke tests (cosign/k8s/S3/GH App)     :p6c, after p6a, 3d
-    Signed releases (needs approval)                :u2, 2026-12-13, 2d
-    One-click update for systemd installs           :u3, after u2, 4d
+    Signed releases and container image             :done, u2, 2026-12-12, 1d
+    First signed release                            :u2d, 2026-12-13, 1d
+    One-click update for systemd installs           :u3, after u2d, 4d
 ```

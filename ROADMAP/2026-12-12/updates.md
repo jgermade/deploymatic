@@ -27,15 +27,20 @@ the admin panel, without giving the web process the right to replace its own bin
   versions, the last check and the `setup.sh update` command.
 - `setup.sh` reads the installed version from `deployer --version` when available.
 
-## Phase 2: signed releases (needs approval: `.github/workflows/release.yml`)
+## Phase 2: signed releases (done, 2026-12-12; first exercised by the next release)
 
-- Sign `SHA256SUMS.txt` keylessly with cosign in the release workflow (GitHub OIDC
-  identity of this repository's release workflow) and publish the bundle with the
-  release.
-- `setup.sh` verifies the signature when `cosign` is installed, and refuses to continue on
-  an invalid signature.
-- Publish a signed container image by digest, so container installs have something
-  pinned to update to.
+- `release.yml` signs `SHA256SUMS.txt` keylessly with cosign v3.1.6 (built with
+  `go install` from the pinned module, no third-party action) and publishes
+  `SHA256SUMS.txt.sigstore.json`. Signer identity: this repository's
+  `release.yml` at `refs/heads/main` (dispatched release) or `refs/tags/vX.Y.Z`.
+- `setup.sh` verifies the bundle when `cosign` is installed and refuses an invalid one.
+  Releases newer than v0.2.3 without a bundle are refused (no silent downgrade to
+  checksum-only); `--require-signature` also refuses when `cosign` is missing.
+- The release also publishes a multi-arch image (`linux/amd64`, `linux/arm64`, native
+  builds pushed by digest) to `ghcr.io/jgermade/deploymatic`, tagged with the release
+  and `latest`, signed by digest, with the digest in the release asset `IMAGE.txt`.
+- Open: the GHCR package is private when first created; make it public once, in the
+  package settings.
 
 ## Phase 3: one-click update for systemd installs
 
@@ -59,12 +64,13 @@ gantt
     dateFormat YYYY-MM-DD
     section Phase 1
     Version, update check, notice, Version page   :done, u1, 2026-12-12, 1d
-    section Phase 2 (needs approval)
-    Keyless-signed SHA256SUMS in release.yml      :u2, 2026-12-13, 1d
-    Signature check in setup.sh                   :u2b, after u2, 1d
-    Signed container image by digest              :u2c, after u2b, 2d
+    section Phase 2
+    Keyless-signed SHA256SUMS in release.yml      :done, u2, 2026-12-12, 1d
+    Signature check in setup.sh                   :done, u2b, 2026-12-12, 1d
+    Signed container image by digest              :done, u2c, 2026-12-12, 1d
+    First signed release (validates the workflow) :u2d, 2026-12-13, 1d
     section Phase 3
-    Update request API (owner, passkey, audit)    :u3, after u2b, 2d
+    Update request API (owner, passkey, audit)    :u3, after u2d, 2d
     deployer-update.path/.service with rollback   :u3b, after u3, 2d
     Status in the panel, setup.sh --service       :u3c, after u3b, 1d
 ```
