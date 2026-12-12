@@ -1,15 +1,15 @@
 //! Schema v0 tests: the example config loads, and every invalid shape is rejected.
 
-use deployer_config::{Config, ConfigError, Target};
+use deploymatic_config::{Config, ConfigError, Target};
 
-const EXAMPLE: &str = include_str!("../../../examples/deployer.yaml");
+const EXAMPLE: &str = include_str!("../../../examples/deploymatic.yaml");
 const LOCAL_EXAMPLE: &str = include_str!("../../../examples/local.yaml");
 
 /// Minimal valid config; tests replace one marked fragment to break it.
 const BASE: &str = r#"
 server:
   listen: 127.0.0.1:8080
-  database: /var/lib/deployer/deployer.db
+  database: /var/lib/deploymatic/deploymatic.db
   cosign_binary: /usr/local/bin/cosign
 issuers:
   github:
@@ -354,15 +354,15 @@ fn all_errors_are_reported_together() {
 
 #[test]
 fn missing_file_is_an_io_error() {
-    let err =
-        Config::load(std::path::Path::new("/nonexistent/deployer.yaml")).expect_err("missing file");
+    let err = Config::load(std::path::Path::new("/nonexistent/deploymatic.yaml"))
+        .expect_err("missing file");
     assert!(matches!(err, ConfigError::Io { .. }));
 }
 
 #[test]
 fn valid_admin_config_parses_and_derives_rp_id() {
     let yaml = format!(
-        "{BASE}\nadmin:\n  public_url: https://deploy.example.com:8443\n  emails:\n    - ops@example.com\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n    username: mailer\n    password_env: DEPLOYER_SMTP_PASSWORD\n"
+        "{BASE}\nadmin:\n  public_url: https://deploy.example.com:8443\n  emails:\n    - ops@example.com\n  smtp:\n    host: smtp.example.com\n    from: deploymatic@example.com\n    username: mailer\n    password_env: DEPLOYMATIC_SMTP_PASSWORD\n"
     );
     let config = Config::from_yaml(&yaml).expect("valid admin config");
     let admin = config.admin.expect("admin present");
@@ -387,7 +387,7 @@ fn admin_allows_http_localhost_only() {
         "https://deploy.example.com",
     ] {
         let yaml = format!(
-            "{BASE}\nadmin:\n  public_url: {good}\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
+            "{BASE}\nadmin:\n  public_url: {good}\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deploymatic@example.com\n"
         );
         Config::from_yaml(&yaml).expect(good);
     }
@@ -399,7 +399,7 @@ fn admin_allows_http_localhost_only() {
         "https://deploy.example.com:0",
     ] {
         let yaml = format!(
-            "{BASE}\nadmin:\n  public_url: '{bad}'\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deployer@example.com\n"
+            "{BASE}\nadmin:\n  public_url: '{bad}'\n  emails: [ops@example.com]\n  smtp:\n    host: smtp.example.com\n    from: deploymatic@example.com\n"
         );
         assert_eq!(invalid_paths(&yaml), ["admin.public_url"], "{bad}");
     }
@@ -427,7 +427,7 @@ fn admin_rejects_bad_emails_duplicates_ttl_and_smtp() {
 #[test]
 fn valid_github_config_parses_with_defaults() {
     let yaml = format!(
-        "{BASE}\ngithub:\n  app_id: 12345\n  installation_id: 67890\n  private_key_path: /etc/deployer/app.pem\n"
+        "{BASE}\ngithub:\n  app_id: 12345\n  installation_id: 67890\n  private_key_path: /etc/deploymatic/app.pem\n"
     )
     .replacen(
         "  app:\n    artifact:",
@@ -487,7 +487,7 @@ fn invalid_github_config_is_rejected() {
 #[test]
 fn valid_notifications_parse_with_defaults() {
     let yaml = format!(
-        "{BASE}\nnotifications:\n  - type: webhook\n    url: https://hooks.example.com/deploy\n    secret_env: DEPLOYER_WEBHOOK_SECRET\n    projects: [app]\n  - type: slack\n    url: https://hooks.slack.com/services/T000/B000/XXXX\n    events: [failed, canceled]\n"
+        "{BASE}\nnotifications:\n  - type: webhook\n    url: https://hooks.example.com/deploy\n    secret_env: DEPLOYMATIC_WEBHOOK_SECRET\n    projects: [app]\n  - type: slack\n    url: https://hooks.slack.com/services/T000/B000/XXXX\n    events: [failed, canceled]\n"
     );
     let config = Config::from_yaml(&yaml).expect("valid notifications");
     assert_eq!(config.notifications.len(), 2);
@@ -513,7 +513,7 @@ fn invalid_notifications_are_rejected() {
 #[test]
 fn messaging_notifications_parse_and_validate() {
     let yaml = format!(
-        "{BASE}\nnotifications:\n  - type: teams\n    url: https://example.logic.azure.com/workflows/1\n  - type: discord\n    url: https://discord.com/api/webhooks/1/x\n  - type: google_chat\n    url: https://chat.googleapis.com/v1/spaces/X/messages\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '-1001234567890'\n  - type: telegram\n    bot_token_env: DEPLOYER_TELEGRAM_TOKEN\n    chat_id: '@deploys_channel'\n"
+        "{BASE}\nnotifications:\n  - type: teams\n    url: https://example.logic.azure.com/workflows/1\n  - type: discord\n    url: https://discord.com/api/webhooks/1/x\n  - type: google_chat\n    url: https://chat.googleapis.com/v1/spaces/X/messages\n  - type: telegram\n    bot_token_env: DEPLOYMATIC_TELEGRAM_TOKEN\n    chat_id: '-1001234567890'\n  - type: telegram\n    bot_token_env: DEPLOYMATIC_TELEGRAM_TOKEN\n    chat_id: '@deploys_channel'\n"
     );
     let config = Config::from_yaml(&yaml).expect("valid messaging notifications");
     assert_eq!(config.notifications.len(), 5);
@@ -536,7 +536,7 @@ fn messaging_notifications_parse_and_validate() {
 #[test]
 fn valid_registries_parse() {
     let yaml = format!(
-        "{BASE}\nregistries:\n  ghcr.io:\n    username: my-bot\n    password_env: DEPLOYER_GHCR_TOKEN\n  registry.local:5000:\n    username_env: REG_USER\n    password_env: REG_PASS\n"
+        "{BASE}\nregistries:\n  ghcr.io:\n    username: my-bot\n    password_env: DEPLOYMATIC_GHCR_TOKEN\n  registry.local:5000:\n    username_env: REG_USER\n    password_env: REG_PASS\n"
     );
     let config = Config::from_yaml(&yaml).expect("valid registries");
     assert_eq!(config.registries.len(), 2);
@@ -621,7 +621,7 @@ fn webhook_target_validation() {
 fn kubernetes_and_helm_target_validation() {
     let valid_k8s = with(
         "          type: script\n          command: [/usr/local/bin/deploy, app]",
-        "          type: kubernetes\n          namespace: prod\n          workload: deployment/api\n          container: app\n          kubeconfig: /etc/deployer/kubeconfig\n          context: prod-cluster\n          timeout_secs: 180",
+        "          type: kubernetes\n          namespace: prod\n          workload: deployment/api\n          container: app\n          kubeconfig: /etc/deploymatic/kubeconfig\n          context: prod-cluster\n          timeout_secs: 180",
     );
     Config::from_yaml(&valid_k8s).expect("valid kubernetes target");
 
@@ -643,7 +643,7 @@ fn kubernetes_and_helm_target_validation() {
 
     let valid_helm = with(
         "          type: script\n          command: [/usr/local/bin/deploy, app]",
-        "          type: helm\n          release: my-app\n          namespace: prod\n          chart: oci://ghcr.io/owner/charts/app\n          values_files: [/etc/deployer/values-prod.yaml]\n          set_image: image.ref\n          set_digest: image.digest\n          set_version: image.tag\n          timeout_secs: 300",
+        "          type: helm\n          release: my-app\n          namespace: prod\n          chart: oci://ghcr.io/owner/charts/app\n          values_files: [/etc/deploymatic/values-prod.yaml]\n          set_image: image.ref\n          set_digest: image.digest\n          set_version: image.tag\n          timeout_secs: 300",
     );
     Config::from_yaml(&valid_helm).expect("valid helm target");
 

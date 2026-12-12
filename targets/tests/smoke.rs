@@ -1,7 +1,7 @@
 //! Real-environment smoke tests for `docker compose` and `ssh` targets.
 //!
 //! Run explicitly with:
-//! `cargo test -p deployer-targets --test smoke -- --ignored --nocapture`
+//! `cargo test -p deploymatic-targets --test smoke -- --ignored --nocapture`
 
 use std::fs;
 use std::net::{TcpListener, TcpStream};
@@ -11,9 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use deployer_artifact::{OciResolver, Resolver};
-use deployer_config::Target;
-use deployer_targets::{Job, Runner, TargetRunner, Tools};
+use deploymatic_artifact::{OciResolver, Resolver};
+use deploymatic_config::Target;
+use deploymatic_targets::{Job, Runner, TargetRunner, Tools};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -23,7 +23,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "deployer-smoke-{prefix}-{}-{id}",
+            "deploymatic-smoke-{prefix}-{}-{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -50,7 +50,7 @@ struct ComposeGuard {
 impl Drop for ComposeGuard {
     fn drop(&mut self) {
         let _ = Command::new(&self.docker)
-            .env("DEPLOYER_IMAGE", "ghcr.io/linuxcontainers/alpine:latest")
+            .env("DEPLOYMATIC_IMAGE", "ghcr.io/linuxcontainers/alpine:latest")
             .args(["compose", "--project-directory"])
             .arg(&self.project_dir)
             .args(["down", "-v", "--remove-orphans"])
@@ -99,7 +99,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         version: "latest".into(),
         image: image.into(),
         digest: digest.as_str().into(),
-        trigger: deployer_targets::TriggerContext::default(),
+        trigger: deploymatic_targets::TriggerContext::default(),
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
@@ -109,7 +109,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         project_dir: dir.path().to_path_buf(),
     };
 
-    // 1. A compose file with a mutable tag instead of `${DEPLOYER_IMAGE}` must be refused.
+    // 1. A compose file with a mutable tag instead of `${DEPLOYMATIC_IMAGE}` must be refused.
     fs::write(
         dir.path().join("compose.yaml"),
         "services:\n  smoke:\n    image: ghcr.io/linuxcontainers/alpine:latest\n    command: [\"sh\", \"-c\", \"sleep 60\"]\n",
@@ -120,16 +120,16 @@ async fn docker_compose_real_pull_and_up_wait() {
         .await
         .expect_err("unpinned compose file must be refused");
     assert!(
-        err.contains("DEPLOYER_IMAGE"),
+        err.contains("DEPLOYMATIC_IMAGE"),
         "unexpected error for unpinned compose: {err}"
     );
 
-    // 2. A compose file pinned to `${DEPLOYER_IMAGE}` pulls by digest and waits for healthcheck.
+    // 2. A compose file pinned to `${DEPLOYMATIC_IMAGE}` pulls by digest and waits for healthcheck.
     fs::write(
         dir.path().join("compose.yaml"),
         "services:\n\
          \x20\x20smoke:\n\
-         \x20\x20\x20\x20image: ${DEPLOYER_IMAGE}\n\
+         \x20\x20\x20\x20image: ${DEPLOYMATIC_IMAGE}\n\
          \x20\x20\x20\x20command: [\"sh\", \"-c\", \"sleep 60\"]\n\
          \x20\x20\x20\x20healthcheck:\n\
          \x20\x20\x20\x20\x20\x20test: [\"CMD\", \"true\"]\n\
@@ -146,7 +146,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         .expect("compose deploy with pinned digest");
 
     let ps = Command::new(&docker)
-        .env("DEPLOYER_IMAGE", job.reference())
+        .env("DEPLOYMATIC_IMAGE", job.reference())
         .args(["compose", "--project-directory"])
         .arg(dir.path())
         .args(["ps", "--status", "running", "--services"])
@@ -271,7 +271,7 @@ async fn ssh_real_sshd_with_command_pinning() {
         version: "v1.2.3".into(),
         image: "ghcr.io/owner/my-app".into(),
         digest: format!("sha256:{}", "b".repeat(64)),
-        trigger: deployer_targets::TriggerContext::default(),
+        trigger: deploymatic_targets::TriggerContext::default(),
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,

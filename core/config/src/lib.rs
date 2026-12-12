@@ -1,4 +1,4 @@
-//! Configuration schema (v0), loading and validation for deployer.
+//! Configuration schema (v0), loading and validation for deploymatic.
 //!
 //! The configuration is the only place where *how* a deploy happens is described.
 //! Deploy requests only name a project, an environment and a version.

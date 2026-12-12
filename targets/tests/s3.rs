@@ -2,12 +2,12 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use deployer_config::{S3Acl, Target, default_no_cache};
-use deployer_targets::s3::{
+use deploymatic_config::{S3Acl, Target, default_no_cache};
+use deploymatic_targets::s3::{
     self, ArtifactFile, ArtifactSource, Bucket, Object, ObjectStore, content_type, glob_matches,
     key_prefix, validate_path,
 };
-use deployer_targets::{Job, Runner, TargetRunner, Tools};
+use deploymatic_targets::{Job, Runner, TargetRunner, Tools};
 
 fn job() -> Job {
     Job {
@@ -17,7 +17,7 @@ fn job() -> Job {
         version: "2026.12.04".into(),
         image: "ghcr.io/owner/website".into(),
         digest: format!("sha256:{}", "b".repeat(64)),
-        trigger: deployer_targets::TriggerContext::default(),
+        trigger: deploymatic_targets::TriggerContext::default(),
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
@@ -312,7 +312,7 @@ async fn sync_uploads_assets_then_pages_deletes_stale_and_invalidates() {
             Op::Invalidate {
                 distribution: "E2ABC".into(),
                 path: "/site/*".into(),
-                caller_reference: format!("deployer-9-{}", job().digest),
+                caller_reference: format!("deploymatic-9-{}", job().digest),
             },
         ]
     );
@@ -511,7 +511,7 @@ async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_befor
     let store = FakeStore::default();
     let mut j = job();
     j.version = "v2.0.0".into();
-    j.trigger = deployer_targets::TriggerContext {
+    j.trigger = deploymatic_targets::TriggerContext {
         kind: "github_release".into(),
         tag: Some("v2.0.0".into()),
         branch: Some("main".into()),
@@ -519,14 +519,14 @@ async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_befor
         repo: Some("owner/website".into()),
     };
     j.transforms = vec![
-        deployer_targets::TransformStep::Subdir {
+        deploymatic_targets::TransformStep::Subdir {
             path: "dist".into(),
         },
-        deployer_targets::TransformStep::Rename {
+        deploymatic_targets::TransformStep::Rename {
             from: "home.html".into(),
             to: "index.html".into(),
         },
-        deployer_targets::TransformStep::Js {
+        deploymatic_targets::TransformStep::Js {
             script: r#"(files, ctx) => files.map(f => f.path === "config.json" ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, sha: ctx.short_sha }) } : f)"#.into(),
             timeout_ms: Some(1_000),
         },
@@ -598,14 +598,14 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
     let store = FakeStore::default();
     let mut j = job();
     j.version = "v2.1.0".into();
-    j.trigger = deployer_targets::TriggerContext {
+    j.trigger = deploymatic_targets::TriggerContext {
         kind: "github_release".into(),
         tag: Some("v2.1.0".into()),
         branch: Some("main".into()),
         sha: Some("deadbeef9999".into()),
         repo: Some("acme/site".into()),
     };
-    j.fetch = Some(deployer_targets::FetchSource::GitHubRelease {
+    j.fetch = Some(deploymatic_targets::FetchSource::GitHubRelease {
         repo: "acme/site".into(),
         asset_template: "site-{{version}}.zip".into(),
         base_url: Some(format!("http://{addr}")),
@@ -613,17 +613,17 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         asset_wait_secs: 0,
     });
     j.transforms = vec![
-        deployer_targets::TransformStep::ExtractZip {
+        deploymatic_targets::TransformStep::ExtractZip {
             strip_components: 1,
         },
-        deployer_targets::TransformStep::Js {
+        deploymatic_targets::TransformStep::Js {
             script: r#"(files, ctx) => files.map(f => f.path === "meta.json" ? { path: f.path, text: JSON.stringify({ tag: ctx.tag, sha: ctx.short_sha }) } : f)"#.into(),
             timeout_ms: Some(1_000),
         },
     ];
 
     let report = s3::sync(
-        &deployer_targets::Unavailable,
+        &deploymatic_targets::Unavailable,
         &store,
         Bucket {
             bucket: "www.example.com",
@@ -648,7 +648,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
     }
 
     // Tampered SHA-256 must fail before any transform or S3 upload.
-    j.fetch = Some(deployer_targets::FetchSource::GitHubRelease {
+    j.fetch = Some(deploymatic_targets::FetchSource::GitHubRelease {
         repo: "acme/site".into(),
         asset_template: "site-{{version}}.zip".into(),
         base_url: Some(format!("http://{addr}")),
@@ -658,7 +658,7 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
         asset_wait_secs: 0,
     });
     let err = s3::sync(
-        &deployer_targets::Unavailable,
+        &deploymatic_targets::Unavailable,
         &FakeStore::default(),
         Bucket {
             bucket: "www.example.com",
@@ -676,7 +676,8 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
     assert!(err.contains("SHA-256 mismatch"), "unexpected: {err}");
 
     // Plain http:// to a non-localhost host must be rejected.
-    let bad_url = deployer_targets::fetch::validate_fetch_url("http://evil.example.com/app.tar.gz")
-        .expect_err("non-https remote URL must be rejected");
+    let bad_url =
+        deploymatic_targets::fetch::validate_fetch_url("http://evil.example.com/app.tar.gz")
+            .expect_err("non-https remote URL must be rejected");
     assert!(bad_url.contains("https://"));
 }

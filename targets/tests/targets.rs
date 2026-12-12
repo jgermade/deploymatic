@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deployer_config::Target;
-use deployer_targets::{Job, Runner, TargetRunner, Tools};
+use deploymatic_config::Target;
+use deploymatic_targets::{Job, Runner, TargetRunner, Tools};
 
 const DIGEST_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -18,7 +18,7 @@ fn job() -> Job {
         version: "v1.2.3".into(),
         image: "ghcr.io/owner/app".into(),
         digest: format!("sha256:{DIGEST_HEX}"),
-        trigger: deployer_targets::TriggerContext {
+        trigger: deploymatic_targets::TriggerContext {
             kind: "github_release".into(),
             tag: Some("v1.2.3".into()),
             branch: None,
@@ -38,7 +38,7 @@ fn reference() -> String {
 /// A fresh directory for one test.
 fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "deployer-targets-test-{}-{name}",
+        "deploymatic-targets-test-{}-{name}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -111,12 +111,12 @@ async fn script_gets_fixed_args_reference_version_and_env() {
     );
     let env = env(&program);
     assert!(
-        env.contains(&format!("DEPLOYER_IMAGE={}", reference())),
+        env.contains(&format!("DEPLOYMATIC_IMAGE={}", reference())),
         "{env}"
     );
-    assert!(env.contains("DEPLOYER_VERSION=v1.2.3"));
-    assert!(env.contains("DEPLOYER_DEPLOY_ID=42"));
-    assert!(env.contains("DEPLOYER_ENVIRONMENT=production"));
+    assert!(env.contains("DEPLOYMATIC_VERSION=v1.2.3"));
+    assert!(env.contains("DEPLOYMATIC_DEPLOY_ID=42"));
+    assert!(env.contains("DEPLOYMATIC_ENVIRONMENT=production"));
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
     assert!(
         !env.contains("CARGO_MANIFEST_DIR"),
@@ -172,7 +172,7 @@ async fn script_with_relative_program_is_refused() {
 fn fake_docker(dir: &Path, images: Option<&str>) -> PathBuf {
     let print = match images {
         Some(images) => format!("echo '{images}'"),
-        None => "echo \"$DEPLOYER_IMAGE\"; echo 'postgres:16'".to_owned(),
+        None => "echo \"$DEPLOYMATIC_IMAGE\"; echo 'postgres:16'".to_owned(),
     };
     fake(
         dir,
@@ -210,7 +210,7 @@ async fn compose_checks_pins_pulls_and_starts() {
             format!("{prefix}up|--detach|--wait|--wait-timeout|300{suffix}"),
         ]
     );
-    assert!(env(&docker).contains(&format!("DEPLOYER_IMAGE={}", reference())));
+    assert!(env(&docker).contains(&format!("DEPLOYMATIC_IMAGE={}", reference())));
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn compose_refuses_project_not_using_the_pinned_image() {
     .run(&target, &job())
     .await
     .expect_err("unpinned");
-    assert!(err.contains("DEPLOYER_IMAGE"), "{err}");
+    assert!(err.contains("DEPLOYMATIC_IMAGE"), "{err}");
     assert_eq!(
         calls(&docker).len(),
         1,
@@ -349,12 +349,12 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
                 let captured = Arc::clone(&captured);
                 async move {
                     let ev = headers
-                        .get("x-deployer-event")
+                        .get("x-deploymatic-event")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .to_owned();
                     let delivery = headers
-                        .get("x-deployer-delivery")
+                        .get("x-deploymatic-delivery")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .to_owned();
@@ -415,7 +415,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
     // Missing secret_env fails before sending any request.
     let missing_secret = Target::Webhook {
         url: format!("http://{addr}/ok"),
-        secret_env: Some("DEPLOYER_TEST_UNSET_WEBHOOK_SECRET_9999".into()),
+        secret_env: Some("DEPLOYMATIC_TEST_UNSET_WEBHOOK_SECRET_9999".into()),
         signing_secret: None,
         timeout_secs: Some(5),
     };
@@ -429,7 +429,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
     let gone = Target::Webhook {
         url: format!("http://{addr}/ok"),
         secret_env: None,
-        signing_secret: Some(deployer_config::SecretRef {
+        signing_secret: Some(deploymatic_config::SecretRef {
             name: "hook-key".into(),
             value: None,
         }),
@@ -445,7 +445,7 @@ async fn webhook_target_posts_digest_payload_and_handles_errors() {
 
     // Verify RFC 4231 HMAC-SHA256 test vector.
     assert_eq!(
-        deployer_targets::webhook::hmac_sha256_hex(
+        deploymatic_targets::webhook::hmac_sha256_hex(
             b"key",
             b"The quick brown fox jumps over the lazy dog"
         ),
@@ -464,7 +464,7 @@ async fn kubernetes_sets_digest_image_and_waits_for_rollout() {
         namespace: "prod".into(),
         workload: "deployment/api".into(),
         container: "app".into(),
-        kubeconfig: Some(PathBuf::from("/etc/deployer/kubeconfig")),
+        kubeconfig: Some(PathBuf::from("/etc/deploymatic/kubeconfig")),
         context: Some("prod-ctx".into()),
         timeout_secs: Some(120),
     };
@@ -480,7 +480,7 @@ async fn kubernetes_sets_digest_image_and_waits_for_rollout() {
     assert_eq!(recorded.len(), 2);
     assert!(
         recorded[0].starts_with(&format!(
-            "|--kubeconfig|/etc/deployer/kubeconfig|--context|prod-ctx|--namespace|prod|set|image|deployment/api|app={} @ ",
+            "|--kubeconfig|/etc/deploymatic/kubeconfig|--context|prod-ctx|--namespace|prod|set|image|deployment/api|app={} @ ",
             reference()
         )),
         "{}",
@@ -488,7 +488,7 @@ async fn kubernetes_sets_digest_image_and_waits_for_rollout() {
     );
     assert!(
         recorded[1].starts_with(
-            "|--kubeconfig|/etc/deployer/kubeconfig|--context|prod-ctx|--namespace|prod|rollout|status|deployment/api|--timeout=120s @ "
+            "|--kubeconfig|/etc/deploymatic/kubeconfig|--context|prod-ctx|--namespace|prod|rollout|status|deployment/api|--timeout=120s @ "
         ),
         "{}",
         recorded[1]
@@ -521,11 +521,11 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
         release: "api".into(),
         namespace: "prod".into(),
         chart: "oci://ghcr.io/owner/charts/api".into(),
-        values_files: vec![PathBuf::from("/etc/deployer/values-prod.yaml")],
+        values_files: vec![PathBuf::from("/etc/deploymatic/values-prod.yaml")],
         set_image: Some("image.ref".into()),
         set_digest: Some("image.digest".into()),
         set_version: Some("image.tag".into()),
-        kubeconfig: Some(PathBuf::from("/etc/deployer/kubeconfig")),
+        kubeconfig: Some(PathBuf::from("/etc/deploymatic/kubeconfig")),
         context: Some("prod-ctx".into()),
         timeout_secs: Some(240),
     };
@@ -540,7 +540,7 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
     let recorded = calls(&helm);
     assert_eq!(recorded.len(), 1);
     let expected_prefix = format!(
-        "|upgrade|--install|--atomic|--wait|--timeout|240s|--namespace|prod|--kubeconfig|/etc/deployer/kubeconfig|--kube-context|prod-ctx|-f|/etc/deployer/values-prod.yaml|--set-string|image.ref={}|--set-string|image.digest={}|--set-string|image.tag=v1.2.3|api|oci://ghcr.io/owner/charts/api @ ",
+        "|upgrade|--install|--atomic|--wait|--timeout|240s|--namespace|prod|--kubeconfig|/etc/deploymatic/kubeconfig|--kube-context|prod-ctx|-f|/etc/deploymatic/values-prod.yaml|--set-string|image.ref={}|--set-string|image.digest={}|--set-string|image.tag=v1.2.3|api|oci://ghcr.io/owner/charts/api @ ",
         reference(),
         job().digest
     );
@@ -592,7 +592,7 @@ async fn webhook_signs_with_a_stored_secret() {
             let captured = Arc::clone(&captured);
             async move {
                 let sig = headers
-                    .get("x-deployer-signature")
+                    .get("x-deploymatic-signature")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_owned();
@@ -610,9 +610,9 @@ async fn webhook_signs_with_a_stored_secret() {
     let target = Target::Webhook {
         url: format!("http://{addr}/hook"),
         secret_env: None,
-        signing_secret: Some(deployer_config::SecretRef {
+        signing_secret: Some(deploymatic_config::SecretRef {
             name: "hook-key".into(),
-            value: Some(deployer_config::SecretValue::new("s3cr3t-value")),
+            value: Some(deploymatic_config::SecretValue::new("s3cr3t-value")),
         }),
         timeout_secs: Some(5),
     };
@@ -624,6 +624,6 @@ async fn webhook_signs_with_a_stored_secret() {
 
     let items = seen.lock().expect("lock");
     assert_eq!(items.len(), 1);
-    let expected = deployer_targets::webhook::hmac_sha256_hex(b"s3cr3t-value", &items[0].1);
+    let expected = deploymatic_targets::webhook::hmac_sha256_hex(b"s3cr3t-value", &items[0].1);
     assert_eq!(items[0].0, format!("sha256={expected}"));
 }

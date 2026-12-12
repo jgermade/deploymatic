@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deployer::{
+use deploymatic::{
     App, Backends, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, SmtpSettings, TargetRunner,
     router,
 };
-use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
-use deployer_config::{AdminRole, Config, Target};
-use deployer_oidc::{JwksFetcher, OidcError};
-use deployer_store::{Denial, NewDeploy, Status, Store};
+use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_config::{AdminRole, Config, Target};
+use deploymatic_oidc::{JwksFetcher, OidcError};
+use deploymatic_store::{Denial, NewDeploy, Status, Store};
 use jsonwebtoken::jwk::JwkSet;
 use reqwest::StatusCode;
 use reqwest::redirect::Policy;
@@ -62,7 +62,7 @@ admin:
   session_ttl_secs: 3600
   smtp:
     host: smtp.example.com
-    from: deployer@example.com
+    from: deploymatic@example.com
 issuers:
   github:
     url: https://token.actions.githubusercontent.com
@@ -263,8 +263,7 @@ async fn start_admin_with_store(delay_ms: u64, store: Store) -> AdminHarness {
 
 async fn start_admin(delay_ms: u64) -> AdminHarness {
     let store = Store::open_in_memory().expect("store");
-    let smtp_json =
-        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    let smtp_json = r#"{"host":"smtp.example.com","port":587,"from":"deploymatic@example.com","tls":"starttls"}"#;
     store
         .complete_initial_setup("ops@example.com", smtp_json, 1)
         .expect("seed owner");
@@ -544,9 +543,9 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     assert!(state["version"]["latest"].is_null());
 
     // Once the update check finds a newer release, signed-in users see it.
-    let current = deployer::version::Version::current();
+    let current = deploymatic::version::Version::current();
     h.app.set_latest_release(
-        deployer::version::Version {
+        deploymatic::version::Version {
             major: current.major + 1,
             minor: 0,
             patch: 0,
@@ -949,7 +948,7 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
             ("owner_email", "boss@example.com"),
             ("smtp_host", "127.0.0.1"),
             ("smtp_port", "1025"),
-            ("smtp_from", "deployer@example.com"),
+            ("smtp_from", "deploymatic@example.com"),
             ("smtp_tls", "none"),
         ],
     )
@@ -976,7 +975,7 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
             ("owner_email", "boss@example.com"),
             ("smtp_host", "broken.invalid"),
             ("smtp_port", "1025"),
-            ("smtp_from", "deployer@example.com"),
+            ("smtp_from", "deploymatic@example.com"),
             ("smtp_tls", "none"),
         ],
     )
@@ -1394,7 +1393,7 @@ async fn dashboard_filtering_and_deploy_detail_page() {
 
 #[tokio::test]
 async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
-    use deployer::RateLimits;
+    use deploymatic::RateLimits;
 
     let tight_limits = RateLimits {
         setup_start: (2, Duration::from_secs(60)),
@@ -1445,7 +1444,7 @@ async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
                 ("owner_email", "a@example.com"),
                 ("smtp_host", "127.0.0.1"),
                 ("smtp_port", "1025"),
-                ("smtp_from", "deployer@example.com"),
+                ("smtp_from", "deploymatic@example.com"),
                 ("smtp_tls", "none"),
             ],
         )
@@ -1461,7 +1460,7 @@ async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
             ("owner_email", "a@example.com"),
             ("smtp_host", "127.0.0.1"),
             ("smtp_port", "1025"),
-            ("smtp_from", "deployer@example.com"),
+            ("smtp_from", "deploymatic@example.com"),
             ("smtp_tls", "none"),
         ],
     )
@@ -1492,8 +1491,7 @@ async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
 
     // 3. Per-email OTP request rate limit (independent per email)
     let store = Store::open_in_memory().expect("store");
-    let smtp_json =
-        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    let smtp_json = r#"{"host":"smtp.example.com","port":587,"from":"deploymatic@example.com","tls":"starttls"}"#;
     store
         .complete_initial_setup("ops@example.com", smtp_json, 1)
         .expect("seed");
@@ -1584,7 +1582,7 @@ async fn admin_json_api_lifecycle() {
             "owner_email": "owner@example.com",
             "smtp_host": "127.0.0.1",
             "smtp_port": 1025,
-            "smtp_from": "deployer@example.com",
+            "smtp_from": "deploymatic@example.com",
             "smtp_tls": "none"
         }))
         .send()
@@ -1601,7 +1599,7 @@ async fn admin_json_api_lifecycle() {
             "owner_email": "owner@example.com",
             "smtp_host": "127.0.0.1",
             "smtp_port": 1025,
-            "smtp_from": "deployer@example.com",
+            "smtp_from": "deploymatic@example.com",
             "smtp_tls": "none"
         }))
         .send()
@@ -2112,15 +2110,15 @@ async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_repl
         serde_json::to_vec(&json!({ "version": "v3.0.1", "actor": "ci-bot" })).expect("payload");
     let sig = format!(
         "sha256={}",
-        deployer::hmac_sha256_hex(secret.as_bytes(), &payload)
+        deploymatic::hmac_sha256_hex(secret.as_bytes(), &payload)
     );
 
     // 4. Invalid signature -> 401.
     let bad_sig = h
         .http
         .post(&url)
-        .header("x-deployer-signature-256", "sha256=deadbeef")
-        .header("x-deployer-delivery", "deliv-1")
+        .header("x-deploymatic-signature-256", "sha256=deadbeef")
+        .header("x-deploymatic-delivery", "deliv-1")
         .body(payload.clone())
         .send()
         .await
@@ -2131,7 +2129,7 @@ async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_repl
     let no_deliv = h
         .http
         .post(&url)
-        .header("x-deployer-signature-256", &sig)
+        .header("x-deploymatic-signature-256", &sig)
         .body(payload.clone())
         .send()
         .await
@@ -2142,8 +2140,8 @@ async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_repl
     let accepted = h
         .http
         .post(&url)
-        .header("x-deployer-signature-256", &sig)
-        .header("x-deployer-delivery", "deliv-1")
+        .header("x-deploymatic-signature-256", &sig)
+        .header("x-deploymatic-delivery", "deliv-1")
         .body(payload.clone())
         .send()
         .await
@@ -2156,8 +2154,8 @@ async fn custom_hmac_webhook_manages_secrets_verifies_signatures_and_blocks_repl
     let replay = h
         .http
         .post(&url)
-        .header("x-deployer-signature-256", &sig)
-        .header("x-deployer-delivery", "deliv-1")
+        .header("x-deploymatic-signature-256", &sig)
+        .header("x-deploymatic-delivery", "deliv-1")
         .body(payload)
         .send()
         .await
@@ -2336,13 +2334,13 @@ async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits
         assert_eq!(ran.transforms.len(), 2);
         assert_eq!(
             ran.transforms[0],
-            deployer::TransformStep::Subdir {
+            deploymatic::TransformStep::Subdir {
                 path: "dist".into()
             }
         );
         assert_eq!(
             ran.transforms[1],
-            deployer::TransformStep::Js {
+            deploymatic::TransformStep::Js {
                 script: "(f, c) => f".into(),
                 timeout_ms: Some(1500),
             }
@@ -2359,7 +2357,7 @@ async fn ui_managed_deploy_target_and_github_secret_work_live_without_yaml_edits
     .expect("json");
     let sig = format!(
         "sha256={}",
-        deployer::hmac_sha256_hex(ui_gh_secret.as_bytes(), &rel_body)
+        deploymatic::hmac_sha256_hex(ui_gh_secret.as_bytes(), &rel_body)
     );
     let wh = h
         .http
@@ -2847,7 +2845,7 @@ async fn projects_list_includes_yaml_source_of_config_file() {
     assert!(before["yaml_projects"][0]["yaml"].is_null());
 
     // A file with a comment above the project: the YAML keeps it, as written.
-    let dir = std::env::temp_dir().join(format!("deployer-src-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("deploymatic-src-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("config.yaml");
     let text = CONFIG_WITH_ADMIN.replace("projects:\n  app:", "projects:\n  # Main app.\n  app:");
@@ -3026,9 +3024,9 @@ async fn github_app_without_org_is_public_and_records_the_installed_account() {
                 async move {
                     Json(json!({
                         "id": 77001,
-                        "slug": "deployer-public",
-                        "name": "Deployer (public)",
-                        "html_url": "https://github.com/apps/deployer-public",
+                        "slug": "deploymatic-public",
+                        "name": "DeployMatic (public)",
+                        "html_url": "https://github.com/apps/deploymatic-public",
                         "pem": pem,
                         "webhook_secret": "whsec_public",
                         "owner": { "login": "octocat" }
@@ -3108,7 +3106,7 @@ async fn github_app_without_org_is_public_and_records_the_installed_account() {
         cb.headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "https://github.com/apps/deployer-public/installations/new"
+        "https://github.com/apps/deploymatic-public/installations/new"
     );
 
     let inst = h
@@ -3159,9 +3157,9 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             if code == "secondcode456" {
                 Json(json!({
                     "id": 99456,
-                    "slug": "deployer-second-org",
-                    "name": "Deployer second-org",
-                    "html_url": "https://github.com/apps/deployer-second-org",
+                    "slug": "deploymatic-second-org",
+                    "name": "DeployMatic second-org",
+                    "html_url": "https://github.com/apps/deploymatic-second-org",
                     "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
                     "webhook_secret": "whsec_manifest_secret_456",
                     "owner": { "login": "second-org" }
@@ -3169,9 +3167,9 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             } else {
                 Json(json!({
                     "id": 99123,
-                    "slug": "deployer-demo",
-                    "name": "Deployer (demo)",
-                    "html_url": "https://github.com/apps/deployer-demo",
+                    "slug": "deploymatic-demo",
+                    "name": "DeployMatic (demo)",
+                    "html_url": "https://github.com/apps/deploymatic-demo",
                     "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBAg==\n-----END RSA PRIVATE KEY-----\n",
                     "webhook_secret": "whsec_manifest_secret_123",
                     "owner": { "login": "octocat" }
@@ -3256,7 +3254,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
             .headers()
             .get(reqwest::header::LOCATION)
             .expect("location header"),
-        "https://github.com/apps/deployer-demo/installations/new"
+        "https://github.com/apps/deploymatic-demo/installations/new"
     );
 
     // 4. Install callback records installation_id and redirects back to /integrations.
@@ -3329,7 +3327,7 @@ async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     assert_eq!(integ["github"]["connected"], true);
     assert_eq!(integ["github"]["app_id"], 99123);
     assert_eq!(integ["github"]["installation_id"], 4242);
-    assert_eq!(integ["github"]["app_slug"], "deployer-demo");
+    assert_eq!(integ["github"]["app_slug"], "deploymatic-demo");
     assert_eq!(integ["github"]["has_private_key"], true);
     assert_eq!(integ["github"]["has_webhook_secret"], true);
     let apps = integ["github_apps"].as_array().expect("github_apps array");
@@ -3476,7 +3474,7 @@ async fn gitlab_integration_projects_branches_webhook_and_dispatch() {
         .to_owned();
     assert!(!gl_secret.is_empty());
 
-    // 2. Discover projects and branches through Deployer's admin API.
+    // 2. Discover projects and branches through DeployMatic's admin API.
     let projs: Value = h
         .http
         .get(format!("{}/api/admin/integrations/gitlab/projects", h.base))
@@ -4019,8 +4017,7 @@ async fn passkey_sign_in_without_email_reveals_no_account() {
 #[tokio::test]
 async fn corrupt_stored_passkey_is_skipped_at_sign_in() {
     let store = Store::open_in_memory().expect("store");
-    let smtp_json =
-        r#"{"host":"smtp.example.com","port":587,"from":"deployer@example.com","tls":"starttls"}"#;
+    let smtp_json = r#"{"host":"smtp.example.com","port":587,"from":"deploymatic@example.com","tls":"starttls"}"#;
     store
         .complete_initial_setup("ops@example.com", smtp_json, 1)
         .expect("seed owner");

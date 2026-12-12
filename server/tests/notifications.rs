@@ -11,14 +11,14 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use deployer::{
+use deploymatic::{
     App, Backends, HttpNotifier, Job, NoopMailer, NoopReporter, TargetRunner, hmac_sha256_hex,
     router,
 };
-use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
-use deployer_config::{Config, Target};
-use deployer_oidc::{JwksFetcher, OidcError};
-use deployer_store::Store;
+use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_config::{Config, Target};
+use deploymatic_oidc::{JwksFetcher, OidcError};
+use deploymatic_store::Store;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
@@ -48,11 +48,11 @@ async fn recv_webhook(
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     let event = headers
-        .get("x-deployer-event")
+        .get("x-deploymatic-event")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let sig = headers
-        .get("x-deployer-signature-256")
+        .get("x-deploymatic-signature-256")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     state
@@ -145,7 +145,7 @@ impl Backends for NotifyBackends {
 static JTI: AtomicUsize = AtomicUsize::new(1);
 
 fn sign_token() -> String {
-    let now = deployer::now();
+    let now = deploymatic::now();
     let jti = format!("notify-{}", JTI.fetch_add(1, Ordering::SeqCst));
     let claims = json!({
         "iss": ISS,
@@ -300,7 +300,7 @@ projects:
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(status, Some(deployer_store::Status::Succeeded));
+    assert_eq!(status, Some(deploymatic_store::Status::Succeeded));
 }
 
 type Captured = Arc<Mutex<Vec<(String, Value)>>>;
@@ -318,8 +318,8 @@ async fn capture(
 
 #[tokio::test]
 async fn messaging_apps_receive_their_own_payload_shapes() {
-    use deployer::{DeployEvent, Notifier};
-    use deployer_config::NotificationEvent;
+    use deploymatic::{DeployEvent, Notifier};
+    use deploymatic_config::NotificationEvent;
 
     let seen: Captured = Arc::default();
     let app = Router::new()
@@ -443,8 +443,8 @@ projects:
 
 #[tokio::test]
 async fn channels_saved_in_the_admin_panel_are_delivered_after_reload() {
-    use deployer::{DeployEvent, Notifier};
-    use deployer_config::NotificationEvent;
+    use deploymatic::{DeployEvent, Notifier};
+    use deploymatic_config::NotificationEvent;
 
     let seen: Captured = Arc::default();
     let receiver = Router::new()

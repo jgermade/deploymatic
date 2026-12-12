@@ -112,7 +112,7 @@ web-build:
 		exit 1; \
 	fi
 
-# Start the local development environment: Mailpit (SMTP + web UI) and deployer.
+# Start the local development environment: Mailpit (SMTP + web UI) and deploymatic.
 # Optional: pass GATE=<subdomain.gate.host> (e.g. `make up GATE=deployer.gate.germade.dev`)
 # to expose localhost via intergate (https://github.com/jgermade/intergate) over SSH and
 # automatically rewrite `public_url` / OIDC `audience` to `https://<GATE>`.
@@ -173,8 +173,8 @@ up: web-build
 			exit 1; \
 		fi; \
 	fi; \
-	echo "Starting deployer (Admin panel: $$PUBLIC_URL)..."; \
-	cargo run -p deployer -- serve "$$RUN_CONFIG"
+	echo "Starting deploymatic (Admin panel: $$PUBLIC_URL)..."; \
+	cargo run -p deploymatic -- serve "$$RUN_CONFIG"
 
 # Run local verification commands from STACK.md.
 check: web-build
@@ -184,5 +184,5 @@ check: web-build
 
 # Reset the local SQLite database used by `make up`.
 clean-tmp:
-	rm -f .tmp/deployer.db .tmp/deployer.db-wal .tmp/deployer.db-shm
+	rm -f .tmp/deploymatic.db .tmp/deploymatic.db-wal .tmp/deploymatic.db-shm
 

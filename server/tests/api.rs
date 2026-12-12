@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deployer::{App, Backends, Job, NoopMailer, NoopNotifier, NoopReporter, TargetRunner, router};
-use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
-use deployer_config::{Config, Target};
-use deployer_oidc::{JwksFetcher, OidcError};
-use deployer_store::Store;
+use deploymatic::{
+    App, Backends, Job, NoopMailer, NoopNotifier, NoopReporter, TargetRunner, router,
+};
+use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_config::{Config, Target};
+use deploymatic_oidc::{JwksFetcher, OidcError};
+use deploymatic_store::Store;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
@@ -526,13 +528,13 @@ async fn metrics_exposes_prometheus_counters_without_leaking_project_names() {
         Some("text/plain; version=0.0.4; charset=utf-8")
     );
     let text = res.text().await.expect("body");
-    assert!(text.contains("deployer_uptime_seconds "), "{text}");
-    assert!(text.contains("deployer_setup_mode 0\n"), "{text}");
+    assert!(text.contains("deploymatic_uptime_seconds "), "{text}");
+    assert!(text.contains("deploymatic_setup_mode 0\n"), "{text}");
     assert!(
-        text.contains("deployer_deploys_total{status=\"succeeded\"} 1\n"),
+        text.contains("deploymatic_deploys_total{status=\"succeeded\"} 1\n"),
         "{text}"
     );
-    assert!(text.contains("deployer_denials_total 1\n"), "{text}");
+    assert!(text.contains("deploymatic_denials_total 1\n"), "{text}");
     // Must not leak project or environment names.
     assert!(!text.contains("production"), "{text}");
 }

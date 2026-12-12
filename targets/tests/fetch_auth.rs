@@ -7,9 +7,9 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use deployer_config::{SecretRef, SecretValue};
-use deployer_targets::fetch::fetch_archive;
-use deployer_targets::{FetchSource, TriggerContext};
+use deploymatic_config::{SecretRef, SecretValue};
+use deploymatic_targets::fetch::fetch_archive;
+use deploymatic_targets::{FetchSource, TriggerContext};
 
 type Seen = Arc<Mutex<Vec<Option<String>>>>;
 

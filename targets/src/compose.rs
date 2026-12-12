@@ -1,6 +1,6 @@
 //! `compose`: deploy with `docker compose` on this host, pinned to the digest.
 //!
-//! The compose file must take the image from `${DEPLOYER_IMAGE}` (which is
+//! The compose file must take the image from `${DEPLOYMATIC_IMAGE}` (which is
 //! `image@digest`). Before pulling, the resolved compose configuration is checked
 //! to really reference that pinned image, so a compose file with a hard-coded or
 //! mutable tag fails instead of silently deploying something else.
@@ -40,7 +40,7 @@ pub(crate) async fn run(
             .stdout;
     if !images.lines().any(|line| line.trim() == reference) {
         return Err(format!(
-            "compose project {} does not use ${{DEPLOYER_IMAGE}} ({reference}); images: {}",
+            "compose project {} does not use ${{DEPLOYMATIC_IMAGE}} ({reference}); images: {}",
             project_dir.display(),
             images.lines().collect::<Vec<_>>().join(", ")
         ));

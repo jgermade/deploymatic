@@ -273,18 +273,18 @@
         <div class="steps">
           <div class="step">
             <h3><span>1</span> Install</h3>
-            <p>The setup script picks the archive for your platform from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a>, checks it against <code>SHA256SUMS.txt</code> (and its Sigstore signature, when <code>cosign</code> is installed) and installs <code>/usr/local/bin/deployer</code>. On Linux it can also set up the systemd service.</p>
+            <p>The setup script picks the archive for your platform from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a>, checks it against <code>SHA256SUMS.txt</code> (and its Sigstore signature, when <code>cosign</code> is installed) and installs <code>/usr/local/bin/deploymatic</code>. On Linux it can also set up the systemd service.</p>
 <pre class="code small"><code>curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh</code></pre>
           </div>
           <div class="step">
             <h3><span>2</span> Configure</h3>
-            <p>Start from the <a href="https://github.com/jgermade/deploymatic/blob/main/examples/deployer.yaml">example configuration</a>: issuers, projects, environments and who may deploy them.</p>
-<pre class="code small"><code>deployer check-config deployer.yaml</code></pre>
+            <p>Start from the <a href="https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml">example configuration</a>: issuers, projects, environments and who may deploy them.</p>
+<pre class="code small"><code>deploymatic check-config deploymatic.yaml</code></pre>
           </div>
           <div class="step">
             <h3><span>3</span> Serve</h3>
             <p>Run it, open the admin panel to finish setup, and add your first deploy.</p>
-<pre class="code small"><code>deployer serve deployer.yaml</code></pre>
+<pre class="code small"><code>deploymatic serve deploymatic.yaml</code></pre>
           </div>
         </div>
       </div>

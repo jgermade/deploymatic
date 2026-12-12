@@ -8,8 +8,8 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use deployer_targets::OciArtifactSource;
-use deployer_targets::s3::{ArtifactSource, TITLE_ANNOTATION};
+use deploymatic_targets::OciArtifactSource;
+use deploymatic_targets::s3::{ArtifactSource, TITLE_ANNOTATION};
 use oci_client::client::{ClientConfig, ClientProtocol, ImageLayer};
 use serde_json::{Value, json};
 

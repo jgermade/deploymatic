@@ -1,6 +1,6 @@
 # DeployMatic
 
-DeployMatic (binary and crates: `deployer`) is a small deploy server: deploy requests are authenticated with OIDC tokens (e.g.
+DeployMatic (binary `deploymatic`) is a small deploy server: deploy requests are authenticated with OIDC tokens (e.g.
 GitHub Actions), authorized by a declarative policy, the artifact is verified with
 cosign and deployed **by digest** to the target declared in the server's own
 configuration (SSH, docker compose, S3, script).
@@ -10,11 +10,11 @@ API, and the compose, ssh, s3 and script targets). See the
 [current plan](ROADMAP/2026-12-04/overview.md).
 
 ```bash
-cargo run -- check-config examples/deployer.yaml
+cargo run -- check-config examples/deploymatic.yaml
 ```
 
 ```bash
-cargo run -- serve examples/deployer.yaml
+cargo run -- serve examples/deploymatic.yaml
 ```
 
 Requesting a deploy from CI:
@@ -35,15 +35,15 @@ required) to test the admin panel, email OTP codes, and WebAuthn passkeys on
 `localhost`:
 
 ```bash
-make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit if needed, and starts Mailpit + deployer
+make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit if needed, and starts Mailpit + deploymatic
 ```
 
-On first boot (when `.tmp/deployer.db` has no `owner` yet), deployer starts in
+On first boot (when `.tmp/deploymatic.db` has no `owner` yet), deploymatic starts in
 **setup mode** and prints a one-time setup token in the terminal. Open
 `http://localhost:8787` (redirects to `/setup`), paste the token, enter your
 owner email (SMTP is pre-filled for Mailpit), and confirm with the 6-digit OTP
 code captured in the Mailpit web UI at `http://127.0.0.1:8025`. Use
-`make clean-tmp` to reset `.tmp/deployer.db` and re-run setup.
+`make clean-tmp` to reset `.tmp/deploymatic.db` and re-run setup.
 
 ## Targets
 
@@ -51,10 +51,10 @@ Every target receives the artifact pinned by digest (`image@sha256:…`), never 
 Helper programs (`docker`, `ssh`) are looked up in `/usr/local/bin`, `/usr/bin`
 and `/bin`, not `PATH`.
 
-- **script** — runs `command… <image@digest> <version>` with `DEPLOYER_*`
-  environment variables (`DEPLOYER_IMAGE`, `DEPLOYER_VERSION`, `DEPLOYER_DIGEST`,
-  `DEPLOYER_PROJECT`, `DEPLOYER_ENVIRONMENT`, `DEPLOYER_DEPLOY_ID`).
-- **compose** — the compose file must use `image: ${DEPLOYER_IMAGE}`; deployer checks
+- **script** — runs `command… <image@digest> <version>` with `DEPLOYMATIC_*`
+  environment variables (`DEPLOYMATIC_IMAGE`, `DEPLOYMATIC_VERSION`, `DEPLOYMATIC_DIGEST`,
+  `DEPLOYMATIC_PROJECT`, `DEPLOYMATIC_ENVIRONMENT`, `DEPLOYMATIC_DEPLOY_ID`).
+- **compose** — the compose file must use `image: ${DEPLOYMATIC_IMAGE}`; deploymatic checks
   `docker compose config --images` contains the pinned image, then runs `pull` and
   `up --detach --wait`.
 - **ssh** — `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -l <user> -- <host>
@@ -68,7 +68,7 @@ and `/bin`, not `PATH`.
   AWS credentials come from the host (instance role, environment or profile).
 
 - **webhook** — sends a JSON `POST` carrying `image@digest` and `digest` to an
-  `https://` URL, optionally signed with HMAC-SHA256 (`X-Deployer-Signature`)
+  `https://` URL, optionally signed with HMAC-SHA256 (`X-Deploymatic-Signature`)
   via `secret_env`, with redirects disabled.
 - **kubernetes** — runs `kubectl set image <workload> <container>=<image@digest>`
   and waits for `kubectl rollout status`.
@@ -82,16 +82,16 @@ curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
 ```
 
 [`docs/setup.sh`](docs/setup.sh) offers to install, reinstall, update or uninstall
-`/usr/local/bin/deployer` (Linux x86_64/arm64, macOS Apple silicon). Every archive is
+`/usr/local/bin/deploymatic` (Linux x86_64/arm64, macOS Apple silicon). Every archive is
 checked against the release's `SHA256SUMS.txt`. Pass the action to skip the menu, e.g.
 `… | sh -s -- update`; see `sh setup.sh --help` for `--version`, `--prefix`,
-`--service` (systemd unit, user and `/etc/deployer`), `--purge`, `--require-signature`
+`--service` (systemd unit, user and `/etc/deploymatic`), `--purge`, `--require-signature`
 and `--yes`.
 
-`deployer --version` prints the running version. The admin panel shows it too, and
+`deploymatic --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`
 redirect; nothing is downloaded). Owners see a notice and the update command under
-Admin → Version. Set `DEPLOYER_UPDATE_CHECK=off` to disable the check.
+Admin → Version. Set `DEPLOYMATIC_UPDATE_CHECK=off` to disable the check.
 
 ### Verifying a release
 
@@ -110,9 +110,9 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Deployment
 
-- **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your
-  config at `/etc/deployer/deployer.yaml` (and optional secrets in
-  `/etc/deployer/env`), and install [`deploy/deployer.service`](deploy/deployer.service).
+- **systemd**: copy the release binary to `/usr/local/bin/deploymatic`, place your
+  config at `/etc/deploymatic/deploymatic.yaml` (and optional secrets in
+  `/etc/deploymatic/env`), and install [`deploy/deploymatic.service`](deploy/deploymatic.service).
 - **Docker**: from the first release after v0.2.4, each release publishes a signed multi-arch image
   (`linux/amd64`, `linux/arm64`) to `ghcr.io/jgermade/deploymatic`, tagged with the
   release and `latest`. Its digest is in the release's `IMAGE.txt`; run it by digest and
@@ -124,9 +124,9 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
-  Or build it yourself with `docker build -t deployer .`. The image includes `cosign`
+  Or build it yourself with `docker build -t deploymatic .`. The image includes `cosign`
   (`/usr/local/bin/cosign`), `kubectl` and `helm`, and runs as UID/GID 10001. Mount
-  `/etc/deployer` (read-only config) and `/var/lib/deployer` (SQLite database, owned
+  `/etc/deploymatic` (read-only config) and `/var/lib/deploymatic` (SQLite database, owned
   by 10001; volumes from older self-built images need a `chown`).
 - **Kubernetes**: from the next release, each release also publishes a signed Helm
   chart that runs the release image by digest:
@@ -138,6 +138,38 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
   See [`deploy/helm/deploymatic`](deploy/helm/deploymatic/README.md) for values and
   for granting deploy rights in other namespaces.
+
+## Upgrading from v0.2.7 or earlier (`deployer` → `deploymatic`)
+
+Up to v0.2.7 the binary, service, user, paths and integration names were `deployer`.
+Everything is now `deploymatic`:
+
+| Before | Now |
+| --- | --- |
+| `/usr/local/bin/deployer`, `deployer.service`, user `deployer` | `/usr/local/bin/deploymatic`, `deploymatic.service`, user `deploymatic` |
+| `/etc/deployer/deployer.yaml`, `/var/lib/deployer` | `/etc/deploymatic/deploymatic.yaml`, `/var/lib/deploymatic` |
+| `DEPLOYER_*` variables (script and ssh targets, `DEPLOYER_UPDATE_CHECK`) | `DEPLOYMATIC_*` |
+| `X-Deployer-Signature`, `X-Deployer-Signature-256`, `X-Deployer-Delivery`, `X-Deployer-Event` | `X-Deploymatic-…` |
+| `deployer_*` Prometheus metrics, `deployer_session` cookie | `deploymatic_*`, `deploymatic_session` |
+
+- **systemd installs**: `setup.sh update` migrates them: it stops and removes
+  `deployer.service`, renames the system user (same UID), moves `/etc/deployer` and
+  `/var/lib/deployer`, rewrites the paths in `deploymatic.yaml` (keeping
+  `*.pre-rename` copies), renames `DEPLOYER_UPDATE_CHECK` in `env`, leaves
+  `/var/lib/deployer` as a link (the database records generated SSH key paths), installs
+  `deploymatic.service` and starts it if the old one was running. The database file
+  keeps its name; variables you named yourself in `*_env` keys are not touched.
+- **Docker**: mount the configuration as `/etc/deploymatic/deploymatic.yaml` and the
+  data volume at `/var/lib/deploymatic`, and keep `server.database` pointing at the
+  existing file (e.g. `/var/lib/deploymatic/deployer.db`).
+- **Helm chart 0.2.7**: the volume is mounted at `/var/lib/deploymatic` and the default
+  database is `deploymatic.db`. To keep the existing database, set
+  `config.server.database: /var/lib/deploymatic/deployer.db`; an
+  `existingConfigSecret` needs the key `deploymatic.yaml`.
+- Update scripts that read `DEPLOYER_*`, webhook receivers that check `X-Deployer-*`,
+  and dashboards or alerts on `deployer_*` metrics. Admin sessions sign in again.
+- To install a release up to v0.2.7, use that release's own script:
+  `curl -fsSL https://raw.githubusercontent.com/jgermade/deploymatic/v0.2.7/docs/setup.sh | sh`.
 
 Repository conventions:
 

@@ -16,7 +16,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use deployer_artifact::RegistryCredentials;
+use deploymatic_artifact::RegistryCredentials;
 use oci_client::manifest::OciManifest;
 use oci_client::{Client, Reference};
 
@@ -317,7 +317,7 @@ pub struct Bucket<'a> {
     pub cache_control: Option<&'a str>,
     /// Globs of files uploaded with `Cache-Control: no-cache`.
     pub no_cache: &'a [String],
-    pub acl: Option<deployer_config::S3Acl>,
+    pub acl: Option<deploymatic_config::S3Acl>,
 }
 
 /// Publishes the artifact's files to the bucket (see the module docs for the order).
@@ -365,7 +365,7 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
             } else {
                 bucket.cache_control
             },
-            acl: bucket.acl.map(deployer_config::S3Acl::as_str),
+            acl: bucket.acl.map(deploymatic_config::S3Acl::as_str),
         };
         store
             .put(region, bucket.bucket, object)
@@ -388,7 +388,7 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
     let invalidated = match bucket.cloudfront_distribution_id {
         Some(distribution) => {
             let path = format!("/{prefix}*");
-            let caller_reference = format!("deployer-{}-{}", job.deploy_id, job.digest);
+            let caller_reference = format!("deploymatic-{}-{}", job.deploy_id, job.digest);
             store
                 .invalidate(distribution, &path, &caller_reference)
                 .await?;

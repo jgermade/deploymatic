@@ -1,4 +1,4 @@
-//! SQLite persistence for deployer: deploy history (which doubles as the audit
+//! SQLite persistence for deploymatic: deploy history (which doubles as the audit
 //! log and as "what runs where"), denied requests, and single-use token IDs.
 //!
 //! The API is synchronous; async callers should run it on a blocking thread.
@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use deployer_config::AdminRole;
+use deploymatic_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
@@ -1544,7 +1544,7 @@ pub struct AuditFilter<'a> {
     pub resource_type: Option<&'a str>,
 }
 
-/// Dedicated SSH keypair generated and managed by deployer.
+/// Dedicated SSH keypair generated and managed by deploymatic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SshKeyRecord {
     pub name: String,

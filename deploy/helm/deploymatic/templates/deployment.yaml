@@ -37,19 +37,19 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       containers:
-        - name: deployer
+        - name: deploymatic
           image: {{ include "deploymatic.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["serve", "/etc/deployer/deployer.yaml"]
+          args: ["serve", "/etc/deploymatic/deploymatic.yaml"]
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
               protocol: TCP
           env:
             - name: HOME
-              value: /var/lib/deployer
+              value: /var/lib/deploymatic
             {{- if not .Values.updateCheck }}
-            - name: DEPLOYER_UPDATE_CHECK
+            - name: DEPLOYMATIC_UPDATE_CHECK
               value: "off"
             {{- end }}
             {{- with .Values.env }}
@@ -83,10 +83,10 @@ spec:
           {{- end }}
           volumeMounts:
             - name: config
-              mountPath: /etc/deployer
+              mountPath: /etc/deploymatic
               readOnly: true
             - name: data
-              mountPath: /var/lib/deployer
+              mountPath: /var/lib/deploymatic
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -95,8 +95,8 @@ spec:
           secret:
             secretName: {{ .Values.existingConfigSecret }}
             items:
-              - key: deployer.yaml
-                path: deployer.yaml
+              - key: deploymatic.yaml
+                path: deploymatic.yaml
           {{- else }}
           configMap:
             name: {{ include "deploymatic.fullname" . }}

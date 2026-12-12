@@ -20,7 +20,7 @@ COPY core ./core
 COPY targets ./targets
 COPY server ./server
 COPY --from=web-builder /web/dist ./web/dist
-RUN cargo build --release --locked --bin deployer
+RUN cargo build --release --locked --bin deploymatic
 
 # cosign verifies artifact signatures (`server.cosign_binary`). Built from the pinned
 # module version, as in the release workflow: go.sum and the Go checksum database
@@ -64,24 +64,24 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates openssh-client curl \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 deployer \
-    && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/deployer --create-home --shell /usr/sbin/nologin deployer \
-    && mkdir -p /etc/deployer /var/lib/deployer \
-    && chown deployer:deployer /var/lib/deployer
+    && groupadd --system --gid 10001 deploymatic \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/deploymatic --create-home --shell /usr/sbin/nologin deploymatic \
+    && mkdir -p /etc/deploymatic /var/lib/deploymatic \
+    && chown deploymatic:deploymatic /var/lib/deploymatic
 
-COPY --from=builder /src/target/release/deployer /usr/local/bin/deployer
+COPY --from=builder /src/target/release/deploymatic /usr/local/bin/deploymatic
 COPY --from=cosign /out/cosign /usr/local/bin/cosign
 COPY --from=k8s-tools /out/kubectl /out/helm /usr/local/bin/
 
 # helm and kubectl keep their cache and configuration under HOME, which is the volume.
-ENV HOME=/var/lib/deployer
+ENV HOME=/var/lib/deploymatic
 USER 10001:10001
-WORKDIR /var/lib/deployer
-VOLUME ["/var/lib/deployer"]
+WORKDIR /var/lib/deploymatic
+VOLUME ["/var/lib/deploymatic"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["curl", "-fsS", "http://127.0.0.1:8080/healthz"]
 
-ENTRYPOINT ["/usr/local/bin/deployer"]
-CMD ["serve", "/etc/deployer/deployer.yaml"]
+ENTRYPOINT ["/usr/local/bin/deploymatic"]
+CMD ["serve", "/etc/deploymatic/deploymatic.yaml"]

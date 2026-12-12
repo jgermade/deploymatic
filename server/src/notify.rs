@@ -8,12 +8,12 @@ use std::future::Future;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use deployer_config::{DEFAULT_TELEGRAM_API_BASE, Notification, NotificationEvent};
+use deploymatic_config::{DEFAULT_TELEGRAM_API_BASE, Notification, NotificationEvent};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const USER_AGENT: &str = "deployer";
+const USER_AGENT: &str = "deploymatic";
 
 /// A terminal deploy event to deliver to matching notification destinations.
 #[derive(Debug, Clone)]
@@ -185,10 +185,10 @@ impl HttpNotifier {
                 });
                 let bytes = serde_json::to_vec(&payload)
                     .map_err(|e| format!("cannot serialize webhook payload: {e}"))?;
-                req = req.header("X-Deployer-Event", event.event.as_str());
+                req = req.header("X-Deploymatic-Event", event.event.as_str());
                 if let Some(secret) = secret {
                     let sig = format!("sha256={}", hmac_sha256_hex(secret, &bytes));
-                    req = req.header("X-Deployer-Signature-256", sig);
+                    req = req.header("X-Deploymatic-Signature-256", sig);
                 }
                 bytes
             }
@@ -363,7 +363,7 @@ fn short_digest(event: &DeployEvent<'_>) -> String {
 /// Plain-text message for apps whose markup differs (Teams, Discord, Telegram).
 fn format_plain_message(event: &DeployEvent<'_>) -> String {
     let base = format!(
-        "deployer: {}/{} {}{} — {} (deploy #{}, by {})",
+        "deploymatic: {}/{} {}{} — {} (deploy #{}, by {})",
         event.project,
         event.environment,
         event.version,
@@ -383,7 +383,7 @@ fn format_markdown_message(event: &DeployEvent<'_>) -> String {
     let status = event.event.as_str();
     let digest_part = short_digest(event);
     let base = format!(
-        "deployer: `{}/{}` `{}`{} — *{}* (deploy #{}, by `{}`)",
+        "deploymatic: `{}/{}` `{}`{} — *{}* (deploy #{}, by `{}`)",
         event.project,
         event.environment,
         event.version,

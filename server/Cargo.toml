@@ -1,5 +1,5 @@
 [package]
-name = "deployer"
+name = "deploymatic"
 description = "OIDC-authenticated, cosign-verifying deploy server"
 version.workspace = true
 edition.workspace = true
@@ -9,12 +9,12 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
-deployer-artifact.workspace = true
-deployer-config.workspace = true
-deployer-oidc.workspace = true
-deployer-policy.workspace = true
-deployer-store.workspace = true
-deployer-targets.workspace = true
+deploymatic-artifact.workspace = true
+deploymatic-config.workspace = true
+deploymatic-oidc.workspace = true
+deploymatic-policy.workspace = true
+deploymatic-store.workspace = true
+deploymatic-targets.workspace = true
 hex.workspace = true
 jsonwebtoken.workspace = true
 lettre.workspace = true

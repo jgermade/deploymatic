@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-/// Variables passed through from deployer's own environment; everything else
+/// Variables passed through from deploymatic's own environment; everything else
 /// is dropped.
 pub const ENV_ALLOWLIST: &[&str] = &[
     "HOME",

@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use deployer_config::GitHubAppConfig;
+use deploymatic_config::GitHubAppConfig;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use crate::now;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
-const USER_AGENT: &str = "deployer";
+const USER_AGENT: &str = "deploymatic";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 /// GitHub installation tokens live 1 hour; refresh 10 minutes before expiry.
 const TOKEN_CACHE_TTL_SECS: u64 = 3000;
@@ -361,7 +361,7 @@ pub async fn exchange_app_manifest(
     let name = val
         .get("name")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("Deployer")
+        .unwrap_or("DeployMatic")
         .to_owned();
     let html_url = val
         .get("html_url")
@@ -560,7 +560,7 @@ impl DeploymentReporter for GitHubReporter {
             "auto_merge": false,
             "required_contexts": [],
             "description": clip_description(description),
-            "payload": { "deployer_id": target.deploy_id },
+            "payload": { "deploymatic_id": target.deploy_id },
         });
         let res = self
             .client
@@ -700,7 +700,7 @@ struct WebhookUser {
 }
 
 /// Handles `POST /v1/webhooks/github` with HMAC-SHA256 verification, delivery
-/// replay protection, and centralized authorization in `deployer-policy`.
+/// replay protection, and centralized authorization in `deploymatic-policy`.
 pub(crate) async fn webhook_handler<B: crate::Backends>(
     axum::extract::State(app): axum::extract::State<std::sync::Arc<crate::App<B>>>,
     headers: axum::http::HeaderMap,
@@ -709,8 +709,8 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
     use axum::Json;
     use axum::http::StatusCode;
     use axum::response::IntoResponse as _;
-    use deployer_policy::{GitHubDeploymentEvent, authorize_github_deployment};
-    use deployer_store::{Denial, NewDeploy};
+    use deploymatic_policy::{GitHubDeploymentEvent, authorize_github_deployment};
+    use deploymatic_store::{Denial, NewDeploy};
     use subtle::ConstantTimeEq as _;
 
     let secrets = app.effective_github_webhook_secrets();
@@ -1010,8 +1010,8 @@ async fn handle_ref_webhook<B: crate::Backends>(
     use axum::Json;
     use axum::http::StatusCode;
     use axum::response::IntoResponse as _;
-    use deployer_policy::authorize_github_ref_event;
-    use deployer_store::{Denial, NewDeploy};
+    use deploymatic_policy::authorize_github_ref_event;
+    use deploymatic_store::{Denial, NewDeploy};
 
     let (repo, version_ref, actor, issuer, is_branch_push, trigger_ctx) = if event_type == "release"
     {

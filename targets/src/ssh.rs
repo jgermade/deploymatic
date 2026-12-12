@@ -181,10 +181,10 @@ mod tests {
             command: &command,
         };
         let mut j = job("v1.0.0");
-        j.ssh_identity_file = Some(std::path::PathBuf::from("/var/lib/deployer/keys/prod"));
+        j.ssh_identity_file = Some(std::path::PathBuf::from("/var/lib/deploymatic/keys/prod"));
         let argv = args(&remote, &j).expect("absolute key path allowed");
         let idx = argv.iter().position(|a| a == "-i").expect("-i flag");
-        assert_eq!(argv[idx + 1], "/var/lib/deployer/keys/prod");
+        assert_eq!(argv[idx + 1], "/var/lib/deploymatic/keys/prod");
         assert_eq!(argv[idx + 2], "-o");
         assert_eq!(argv[idx + 3], "IdentitiesOnly=yes");
 

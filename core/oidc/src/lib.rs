@@ -1,9 +1,9 @@
-//! OIDC token authentication for deployer.
+//! OIDC token authentication for deploymatic.
 //!
 //! [`TokenVerifier`] checks a JWT's signature against the issuer's published keys
 //! (JWKS, discovered through `/.well-known/openid-configuration` and cached), plus
 //! `iss`, `aud`, `exp`, `nbf` and the presence of `iat`. It returns the verified
-//! [`Claims`]; deciding what the caller may do is left to `deployer-policy`.
+//! [`Claims`]; deciding what the caller may do is left to `deploymatic-policy`.
 //!
 //! Only asymmetric algorithms are accepted, every key must carry a `kid`, and the
 //! key cache is refreshed on an unknown `kid` (key rotation) at most once per
@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use deployer_config::Config;
-use deployer_policy::{CLOCK_SKEW_SECS, Claims};
+use deploymatic_config::Config;
+use deploymatic_policy::{CLOCK_SKEW_SECS, Claims};
 use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use tokio::sync::Mutex;

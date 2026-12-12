@@ -1,11 +1,11 @@
 /* ==========================================================================
-   DEPLOYER DESIGN SYSTEM
+   DEPLOYMATIC DESIGN SYSTEM
    Mobile first: base rules target small screens; `min-width` media queries
    only add layout for wider viewports (640px = sm, 960px = md).
 
    Visual language: slate canvas, white surfaces, 1px slate borders, soft
    elevation, monospace display type (titles, labels, kickers, table heads)
-   over a system sans body, Deployer orange as the single accent.
+   over a system sans body, DeployMatic orange as the single accent.
 
    Every colour, size, radius and shadow used below comes from a token in
    :root. Text colours meet WCAG AA (4.5:1) on the surfaces they are used on.

@@ -1,7 +1,7 @@
-# Example deployer configuration (schema v0).
+# Example deploymatic configuration (schema v0).
 server:
   listen: 127.0.0.1:8080
-  database: /var/lib/deployer/deployer.db
+  database: /var/lib/deploymatic/deploymatic.db
   cosign_binary: /usr/local/bin/cosign
 
 # Optional admin panel (mounted at `/` when enabled).
@@ -13,24 +13,24 @@ server:
 #   smtp:
 #     host: smtp.example.com
 #     port: 587
-#     from: deployer@example.com
+#     from: deploymatic@example.com
 #     username: mailer
-#     password_env: DEPLOYER_SMTP_PASSWORD
+#     password_env: DEPLOYMATIC_SMTP_PASSWORD
 #     tls: starttls
 
 # Optional GitHub App for reporting GitHub Deployments statuses (and optional webhook trigger).
 # github:
 #   app_id: 123456
 #   installation_id: 98765432
-#   private_key_path: /etc/deployer/github-app.pem
-#   webhook_secret_env: DEPLOYER_GITHUB_WEBHOOK_SECRET
+#   private_key_path: /etc/deploymatic/github-app.pem
+#   webhook_secret_env: DEPLOYMATIC_GITHUB_WEBHOOK_SECRET
 
 # Optional outbound deploy notifications (signed webhooks and messaging apps:
 # slack, teams, discord, google_chat, telegram).
 # notifications:
 #   - type: webhook
 #     url: https://hooks.example.com/deploy
-#     secret_env: DEPLOYER_WEBHOOK_SECRET
+#     secret_env: DEPLOYMATIC_WEBHOOK_SECRET
 #     events: [succeeded, failed, canceled]
 #   - type: slack
 #     url: https://hooks.slack.com/services/T000/B000/XXXX
@@ -43,7 +43,7 @@ server:
 #   - type: google_chat
 #     url: https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...
 #   - type: telegram
-#     bot_token_env: DEPLOYER_TELEGRAM_BOT_TOKEN
+#     bot_token_env: DEPLOYMATIC_TELEGRAM_BOT_TOKEN
 #     chat_id: "-1001234567890"   # or "@public_channel"
 #     events: [failed]
 
@@ -51,7 +51,7 @@ server:
 # registries:
 #   ghcr.io:
 #     username: my-bot
-#     password_env: DEPLOYER_GHCR_TOKEN
+#     password_env: DEPLOYMATIC_GHCR_TOKEN
 
 issuers:
   github:
@@ -121,7 +121,7 @@ projects:
 #   target:
 #     type: webhook
 #     url: https://deploy-hook.example.com/trigger
-#     secret_env: DEPLOYER_TARGET_WEBHOOK_SECRET
+#     secret_env: DEPLOYMATIC_TARGET_WEBHOOK_SECRET
 #     timeout_secs: 30
 #
 # Kubernetes target (`kubectl set image` + `kubectl rollout status`, digest-pinned):
@@ -130,7 +130,7 @@ projects:
 #     namespace: prod
 #     workload: deployment/my-app
 #     container: app
-#     kubeconfig: /etc/deployer/kubeconfig
+#     kubeconfig: /etc/deploymatic/kubeconfig
 #     context: prod-cluster
 #     timeout_secs: 300
 #
@@ -141,10 +141,10 @@ projects:
 #     namespace: prod
 #     chart: oci://ghcr.io/owner/charts/my-app
 #     values_files:
-#       - /etc/deployer/values/my-app-prod.yaml
+#       - /etc/deploymatic/values/my-app-prod.yaml
 #     set_image: image.repository
 #     set_digest: image.digest
 #     set_version: image.tag
-#     kubeconfig: /etc/deployer/kubeconfig
+#     kubeconfig: /etc/deploymatic/kubeconfig
 #     timeout_secs: 300
 

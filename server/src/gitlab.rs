@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deployer_config::VersionPattern;
+use deploymatic_config::VersionPattern;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{App, Backends};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const USER_AGENT: &str = concat!("deployer/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("deploymatic/", env!("CARGO_PKG_VERSION"));
 
 /// Project metadata returned by GitLab's `GET /api/v4/projects`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,7 +238,7 @@ pub async fn list_gitlab_branches(
     Ok(branches)
 }
 
-/// Registers Deployer's inbound GitLab webhook on a GitLab project via REST API v4.
+/// Registers DeployMatic's inbound GitLab webhook on a GitLab project via REST API v4.
 pub async fn register_gitlab_webhook(
     base_url: &str,
     auth: GitLabAuth<'_>,
@@ -299,7 +299,7 @@ pub async fn webhook_handler<B: Backends>(
     use axum::Json;
     use axum::http::StatusCode;
     use axum::response::IntoResponse as _;
-    use deployer_store::NewDeploy;
+    use deploymatic_store::NewDeploy;
     use subtle::ConstantTimeEq as _;
 
     let secrets = app.effective_gitlab_webhook_secrets();

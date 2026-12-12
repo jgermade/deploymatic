@@ -5,7 +5,7 @@
 //! header (no API call, so no rate limit and no token). Nothing is downloaded
 //! or installed; the admin panel only tells owners that a newer release exists.
 //!
-//! Set `DEPLOYER_UPDATE_CHECK=off` to disable it (air-gapped installs).
+//! Set `DEPLOYMATIC_UPDATE_CHECK=off` to disable it (air-gapped installs).
 
 use std::fmt;
 use std::sync::Arc;
@@ -25,12 +25,12 @@ pub const LATEST_RELEASE_URL: &str = "https://github.com/jgermade/deploymatic/re
 const RELEASE_TAG_URL: &str = "https://github.com/jgermade/deploymatic/releases/tag/";
 
 /// Environment variable that disables the check (`off`, `false`, `0` or `no`).
-pub const UPDATE_CHECK_ENV: &str = "DEPLOYER_UPDATE_CHECK";
+pub const UPDATE_CHECK_ENV: &str = "DEPLOYMATIC_UPDATE_CHECK";
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const USER_AGENT: &str = concat!("deployer/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("deploymatic/", env!("CARGO_PKG_VERSION"));
 
 /// A release version `MAJOR.MINOR.PATCH`. Pre-release tags are not offered as updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,7 +110,7 @@ pub struct VersionInfo {
     pub release_url: Option<String>,
     /// Unix time of the last successful check.
     pub checked_at: Option<u64>,
-    /// False when the check is disabled with `DEPLOYER_UPDATE_CHECK=off`.
+    /// False when the check is disabled with `DEPLOYMATIC_UPDATE_CHECK=off`.
     pub check_enabled: bool,
 }
 
@@ -137,7 +137,7 @@ impl UpdateStatus {
     }
 }
 
-/// True unless `DEPLOYER_UPDATE_CHECK` is `off`, `false`, `0` or `no`.
+/// True unless `DEPLOYMATIC_UPDATE_CHECK` is `off`, `false`, `0` or `no`.
 pub fn check_enabled_from_env() -> bool {
     match std::env::var(UPDATE_CHECK_ENV) {
         Ok(value) => !matches!(
@@ -200,7 +200,7 @@ pub fn spawn_update_checker<B: Backends>(app: Arc<App<B>>) {
             let wait = match fetch_latest(&client, LATEST_RELEASE_URL).await {
                 Ok(latest) => {
                     if latest > Version::current() {
-                        tracing::info!(current = VERSION, latest = %latest, "a newer deployer release is available");
+                        tracing::info!(current = VERSION, latest = %latest, "a newer deploymatic release is available");
                     }
                     app.set_latest_release(latest, crate::now());
                     CHECK_INTERVAL

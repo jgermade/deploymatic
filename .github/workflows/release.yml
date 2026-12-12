@@ -176,7 +176,7 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release --locked --bin deployer --target ${{ matrix.target }}
+        run: cargo build --release --locked --bin deploymatic --target ${{ matrix.target }}
       - name: Package tarball and checksum
         shell: bash
         env:
@@ -184,9 +184,9 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          ARCHIVE="deployer-${TAG}-${TARGET}.tar.gz"
+          ARCHIVE="deploymatic-${TAG}-${TARGET}.tar.gz"
           mkdir -p dist
-          tar -C "target/${TARGET}/release" -czf "dist/${ARCHIVE}" deployer
+          tar -C "target/${TARGET}/release" -czf "dist/${ARCHIVE}" deploymatic
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           else
@@ -194,7 +194,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: deployer-${{ matrix.target }}
+          name: deploymatic-${{ matrix.target }}
           path: dist/*
 
   publish:
@@ -211,7 +211,7 @@ jobs:
         with:
           path: artifacts
           # Only the release archives, not the container image digests.
-          pattern: deployer-*
+          pattern: deploymatic-*
           merge-multiple: true
       - name: Combine checksums
         shell: bash
@@ -246,7 +246,7 @@ jobs:
         run: |
           gh release create "${TAG}" artifacts/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "deployer ${TAG}" \
+            --title "deploymatic ${TAG}" \
             --generate-notes
 
   # Container image: one native build per architecture, pushed by digest, then

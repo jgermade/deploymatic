@@ -1,6 +1,6 @@
 # DeployMatic Helm chart
 
-Runs DeployMatic (`deployer`) in Kubernetes: one pod (SQLite allows one writer), a
+Runs DeployMatic in Kubernetes: one pod (SQLite allows one writer), a
 persistent volume for the database and audit log, and an optional ingress. The image
 includes `cosign`, `kubectl` and `helm`, so the `kubernetes` and `helm` targets can
 deploy into other namespaces with DeployMatic's own service account.
@@ -28,7 +28,7 @@ config:
     emails: [ops@example.com]
   projects:
     my-app:
-      # see examples/deployer.yaml in the repository
+      # see examples/deploymatic.yaml in the repository
 ingress:
   enabled: true
   className: nginx
@@ -86,7 +86,7 @@ envFrom:
       name: deploymatic-secrets
 ```
 
-Or keep the whole configuration in a Secret (key `deployer.yaml`) with
+Or keep the whole configuration in a Secret (key `deploymatic.yaml`) with
 `existingConfigSecret`.
 
 ## Values
@@ -96,14 +96,14 @@ Or keep the whole configuration in a Secret (key `deployer.yaml`) with
 | `image.repository` | `ghcr.io/jgermade/deploymatic` | Image repository. |
 | `image.digest` | release image digest | Runs the image by digest; wins over `image.tag`. |
 | `image.tag` | chart `appVersion` | Used only when `image.digest` is empty. |
-| `config` | `{}` | `deployer.yaml`; `issuers` and `projects` are required. |
-| `existingConfigSecret` | `""` | Secret with `deployer.yaml`, instead of `config`. |
+| `config` | `{}` | `deploymatic.yaml`; `issuers` and `projects` are required. |
+| `existingConfigSecret` | `""` | Secret with `deploymatic.yaml`, instead of `config`. |
 | `containerPort` | `8080` | Port the server listens on. |
 | `updateCheck` | `true` | Check GitHub for newer releases (notice in the admin panel). |
 | `env`, `envFrom` | `[]` | Extra environment, e.g. secrets for `*_env` keys. |
 | `service.type`, `service.port` | `ClusterIP`, `80` | Service. |
 | `ingress.*` | disabled | Ingress; terminate TLS there. |
-| `persistence.*` | enabled, `1Gi` | Volume for `/var/lib/deployer`; kept on uninstall. |
+| `persistence.*` | enabled, `1Gi` | Volume for `/var/lib/deploymatic`; kept on uninstall. |
 | `serviceAccount.*` | created | Service account; token mounted only with `rbac.namespaces`. |
 | `rbac.namespaces` | `[]` | Namespaces DeployMatic may deploy into. |
 | `rbac.defaultRules` | kubernetes target | Rules for entries without their own `rules`. |

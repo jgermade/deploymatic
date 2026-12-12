@@ -6,6 +6,6 @@ metadata:
   labels:
     {{- include "deploymatic.labels" . | nindent 4 }}
 data:
-  deployer.yaml: |
+  deploymatic.yaml: |
     {{- include "deploymatic.config" . | nindent 4 }}
 {{- end }}

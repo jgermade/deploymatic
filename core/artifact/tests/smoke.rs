@@ -1,9 +1,9 @@
 //! Real-environment smoke tests for OCI tag resolution.
 //!
 //! Run explicitly with:
-//! `cargo test -p deployer-artifact --test smoke -- --ignored --nocapture`
+//! `cargo test -p deploymatic-artifact --test smoke -- --ignored --nocapture`
 
-use deployer_artifact::{OciResolver, Resolver};
+use deploymatic_artifact::{OciResolver, Resolver};
 
 #[tokio::test]
 #[ignore = "requires live network access to ghcr.io"]

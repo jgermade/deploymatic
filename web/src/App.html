@@ -61,7 +61,7 @@
   const go = (to) => navigate(to);
 
   // Owners see a banner when a newer release exists, until they dismiss that version.
-  const DISMISS_KEY = "deployer.update-dismissed";
+  const DISMISS_KEY = "deploymatic.update-dismissed";
   let dismissedUpdate = (() => {
     try {
       return window.localStorage.getItem(DISMISS_KEY) || "";

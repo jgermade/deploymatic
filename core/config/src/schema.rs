@@ -81,7 +81,7 @@ fn default_notification_events() -> Vec<NotificationEvent> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Notification {
-    /// Generic JSON webhook with optional HMAC-SHA256 signature (`X-Deployer-Signature-256`).
+    /// Generic JSON webhook with optional HMAC-SHA256 signature (`X-Deploymatic-Signature-256`).
     Webhook {
         url: String,
         #[serde(default)]
@@ -521,7 +521,7 @@ pub enum Target {
         /// Destination URL (`https://`, or `http://localhost` / `http://127.0.0.1` for local dev).
         url: String,
         /// Optional environment variable holding an HMAC-SHA256 signing secret
-        /// (sent in `X-Deployer-Signature: sha256=<hex>`).
+        /// (sent in `X-Deploymatic-Signature: sha256=<hex>`).
         #[serde(default)]
         secret_env: Option<String>,
         /// Signing secret stored in the admin UI (Keys → Secrets), resolved by

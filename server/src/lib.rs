@@ -1,5 +1,5 @@
-//! The deployer HTTP service: authenticates requests (OIDC), authorizes them
-//! (`deployer-policy`), and runs accepted deploys in the background, one at a time
+//! The deploymatic HTTP service: authenticates requests (OIDC), authorizes them
+//! (`deploymatic-policy`), and runs accepted deploys in the background, one at a time
 //! per project/environment.
 
 mod admin;
@@ -17,13 +17,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use deployer_artifact::{Resolver, SignatureVerifier};
-use deployer_config::Config;
-use deployer_oidc::{JwksFetcher, TokenVerifier};
-use deployer_store::Store;
+use deploymatic_artifact::{Resolver, SignatureVerifier};
+use deploymatic_config::Config;
+use deploymatic_oidc::{JwksFetcher, TokenVerifier};
+use deploymatic_store::Store;
 
 pub use api::router;
-pub use deployer_targets::{FetchSource, Job, TargetRunner, TransformStep, TriggerContext};
+pub use deploymatic_targets::{FetchSource, Job, TargetRunner, TransformStep, TriggerContext};
 pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,
@@ -351,7 +351,7 @@ impl<B: Backends> App<B> {
             Ok(text) => Some(ConfigSource {
                 // Absolute, so the panel can say exactly which file to edit.
                 path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-                projects_yaml: deployer_config::project_sources(&text),
+                projects_yaml: deploymatic_config::project_sources(&text),
             }),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "cannot read configuration source");
@@ -388,10 +388,10 @@ impl<B: Backends> App<B> {
     }
 
     /// Runs a store operation on a blocking thread.
-    async fn with_store<T, F>(&self, op: F) -> Result<T, deployer_store::StoreError>
+    async fn with_store<T, F>(&self, op: F) -> Result<T, deploymatic_store::StoreError>
     where
         T: Send + 'static,
-        F: FnOnce(&Store) -> Result<T, deployer_store::StoreError> + Send + 'static,
+        F: FnOnce(&Store) -> Result<T, deploymatic_store::StoreError> + Send + 'static,
     {
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || op(&store))
