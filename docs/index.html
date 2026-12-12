@@ -13,6 +13,29 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- Brand icons from Simple Icons 16.40.0 (CC0-1.0); the marks belong to their owners. Other icons are drawn for this page. -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+    <symbol id="i-githubactions" viewBox="0 0 24 24"><path fill="currentColor" d="M10.984 13.836a.5.5 0 0 1-.353-.146l-.745-.743a.5.5 0 1 1 .706-.708l.392.391 1.181-1.18a.5.5 0 0 1 .708.707l-1.535 1.533a.504.504 0 0 1-.354.146zm9.353-.147l1.534-1.532a.5.5 0 0 0-.707-.707l-1.181 1.18-.392-.391a.5.5 0 1 0-.706.708l.746.743a.497.497 0 0 0 .706-.001zM4.527 7.452l2.557-1.585A1 1 0 0 0 7.09 4.17L4.533 2.56A1 1 0 0 0 3 3.406v3.196a1.001 1.001 0 0 0 1.527.85zm2.03-2.436L4 6.602V3.406l2.557 1.61zM24 12.5c0 1.93-1.57 3.5-3.5 3.5a3.503 3.503 0 0 1-3.46-3h-2.08a3.503 3.503 0 0 1-3.46 3 3.502 3.502 0 0 1-3.46-3h-.558c-.972 0-1.85-.399-2.482-1.042V17c0 1.654 1.346 3 3 3h.04c.244-1.693 1.7-3 3.46-3 1.93 0 3.5 1.57 3.5 3.5S13.43 24 11.5 24a3.502 3.502 0 0 1-3.46-3H8c-2.206 0-4-1.794-4-4V9.899A5.008 5.008 0 0 1 0 5c0-2.757 2.243-5 5-5s5 2.243 5 5a5.005 5.005 0 0 1-4.952 4.998A2.482 2.482 0 0 0 7.482 12h.558c.244-1.693 1.7-3 3.46-3a3.502 3.502 0 0 1 3.46 3h2.08a3.503 3.503 0 0 1 3.46-3c1.93 0 3.5 1.57 3.5 3.5zm-15 8c0 1.378 1.122 2.5 2.5 2.5s2.5-1.122 2.5-2.5-1.122-2.5-2.5-2.5S9 19.122 9 20.5zM5 9c2.206 0 4-1.794 4-4S7.206 1 5 1 1 2.794 1 5s1.794 4 4 4zm9 3.5c0-1.378-1.122-2.5-2.5-2.5S9 11.122 9 12.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5zm9 0c0-1.378-1.122-2.5-2.5-2.5S18 11.122 18 12.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5zm-13 8a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0zm2 0a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0zm12 0c0 1.93-1.57 3.5-3.5 3.5a3.503 3.503 0 0 1-3.46-3.002c-.007.001-.013.005-.021.005l-.506.017h-.017a.5.5 0 0 1-.016-.999l.506-.017c.018-.002.035.006.052.007A3.503 3.503 0 0 1 20.5 17c1.93 0 3.5 1.57 3.5 3.5zm-1 0c0-1.378-1.122-2.5-2.5-2.5S18 19.122 18 20.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5z"/></symbol>
+    <symbol id="i-gitlab" viewBox="0 0 24 24"><path fill="currentColor" d="m23.6004 9.5927-.0337-.0862L20.3.9814a.851.851 0 0 0-.3362-.405.8748.8748 0 0 0-.9997.0539.8748.8748 0 0 0-.29.4399l-2.2055 6.748H7.5375l-2.2057-6.748a.8573.8573 0 0 0-.29-.4412.8748.8748 0 0 0-.9997-.0537.8585.8585 0 0 0-.3362.4049L.4332 9.5015l-.0325.0862a6.0657 6.0657 0 0 0 2.0119 7.0105l.0113.0087.03.0213 4.976 3.7264 2.462 1.8633 1.4995 1.1321a1.0085 1.0085 0 0 0 1.2197 0l1.4995-1.1321 2.4619-1.8633 5.006-3.7489.0125-.01a6.0682 6.0682 0 0 0 2.0094-7.003z"/></symbol>
+    <symbol id="i-docker" viewBox="0 0 24 24"><path fill="currentColor" d="M20.5 5A2.5 2.5 0 0 0 18 7.5 2.5 2.5 0 0 0 15.5 5H12v2a3 3 0 0 0 3 3h1.5v1.5H15A4.5 4.5 0 0 1 10.5 7V5H4a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h11a4 4 0 0 0 4-4v-5h2a3 3 0 0 0 3-3V5Z"/></symbol>
+    <symbol id="i-kubernetes" viewBox="0 0 24 24"><path fill="currentColor" d="M10.204 14.35l.007.01-.999 2.413a5.171 5.171 0 0 1-2.075-2.597l2.578-.437.004.005a.44.44 0 0 1 .484.606zm-.833-2.129a.44.44 0 0 0 .173-.756l.002-.011L7.585 9.7a5.143 5.143 0 0 0-.73 3.255l2.514-.725.002-.009zm1.145-1.98a.44.44 0 0 0 .699-.337l.01-.005.15-2.62a5.144 5.144 0 0 0-3.01 1.442l2.147 1.523.004-.002zm.76 2.75l.723.349.722-.347.18-.78-.5-.623h-.804l-.5.623.179.779zm1.5-3.095a.44.44 0 0 0 .7.336l.008.003 2.134-1.513a5.188 5.188 0 0 0-2.992-1.442l.148 2.615.002.001zm10.876 5.97l-5.773 7.181a1.6 1.6 0 0 1-1.248.594l-9.261.003a1.6 1.6 0 0 1-1.247-.596l-5.776-7.18a1.583 1.583 0 0 1-.307-1.34L2.1 5.573c.108-.47.425-.864.863-1.073L11.305.513a1.606 1.606 0 0 1 1.385 0l8.345 3.985c.438.209.755.604.863 1.073l2.062 8.955c.108.47-.005.963-.308 1.34zm-3.289-2.057c-.042-.01-.103-.026-.145-.034-.174-.033-.315-.025-.479-.038-.35-.037-.638-.067-.895-.148-.105-.04-.18-.165-.216-.216l-.201-.059a6.45 6.45 0 0 0-.105-2.332 6.465 6.465 0 0 0-.936-2.163c.052-.047.15-.133.177-.159.008-.09.001-.183.094-.282.197-.185.444-.338.743-.522.142-.084.273-.137.415-.242.032-.024.076-.062.11-.089.24-.191.295-.52.123-.736-.172-.216-.506-.236-.745-.045-.034.027-.08.062-.111.088-.134.116-.217.23-.33.35-.246.25-.45.458-.673.609-.097.056-.239.037-.303.033l-.19.135a6.545 6.545 0 0 0-4.146-2.003l-.012-.223c-.065-.062-.143-.115-.163-.25-.022-.268.015-.557.057-.905.023-.163.061-.298.068-.475.001-.04-.001-.099-.001-.142 0-.306-.224-.555-.5-.555-.275 0-.499.249-.499.555l.001.014c0 .041-.002.092 0 .128.006.177.044.312.067.475.042.348.078.637.056.906a.545.545 0 0 1-.162.258l-.012.211a6.424 6.424 0 0 0-4.166 2.003 8.373 8.373 0 0 1-.18-.128c-.09.012-.18.04-.297-.029-.223-.15-.427-.358-.673-.608-.113-.12-.195-.234-.329-.349-.03-.026-.077-.062-.111-.088a.594.594 0 0 0-.348-.132.481.481 0 0 0-.398.176c-.172.216-.117.546.123.737l.007.005.104.083c.142.105.272.159.414.242.299.185.546.338.743.522.076.082.09.226.1.288l.16.143a6.462 6.462 0 0 0-1.02 4.506l-.208.06c-.055.072-.133.184-.215.217-.257.081-.546.11-.895.147-.164.014-.305.006-.48.039-.037.007-.09.02-.133.03l-.004.002-.007.002c-.295.071-.484.342-.423.608.061.267.349.429.645.365l.007-.001.01-.003.129-.029c.17-.046.294-.113.448-.172.33-.118.604-.217.87-.256.112-.009.23.069.288.101l.217-.037a6.5 6.5 0 0 0 2.88 3.596l-.09.218c.033.084.069.199.044.282-.097.252-.263.517-.452.813-.091.136-.185.242-.268.399-.02.037-.045.095-.064.134-.128.275-.034.591.213.71.248.12.556-.007.69-.282v-.002c.02-.039.046-.09.062-.127.07-.162.094-.301.144-.458.132-.332.205-.68.387-.897.05-.06.13-.082.215-.105l.113-.205a6.453 6.453 0 0 0 4.609.012l.106.192c.086.028.18.042.256.155.136.232.229.507.342.84.05.156.074.295.145.457.016.037.043.09.062.129.133.276.442.402.69.282.247-.118.341-.435.213-.71-.02-.039-.045-.096-.065-.134-.083-.156-.177-.261-.268-.398-.19-.296-.346-.541-.443-.793-.04-.13.007-.21.038-.294-.018-.022-.059-.144-.083-.202a6.499 6.499 0 0 0 2.88-3.622c.064.01.176.03.213.038.075-.05.144-.114.28-.104.266.039.54.138.87.256.154.06.277.128.448.173.036.01.088.019.13.028l.009.003.007.001c.297.064.584-.098.645-.365.06-.266-.128-.537-.423-.608zM16.4 9.701l-1.95 1.746v.005a.44.44 0 0 0 .173.757l.003.01 2.526.728a5.199 5.199 0 0 0-.108-1.674A5.208 5.208 0 0 0 16.4 9.7zm-4.013 5.325a.437.437 0 0 0-.404-.232.44.44 0 0 0-.372.233h-.002l-1.268 2.292a5.164 5.164 0 0 0 3.326.003l-1.27-2.296h-.01zm1.888-1.293a.44.44 0 0 0-.27.036.44.44 0 0 0-.214.572l-.003.004 1.01 2.438a5.15 5.15 0 0 0 2.081-2.615l-2.6-.44-.004.005z"/></symbol>
+    <symbol id="i-helm" viewBox="0 0 24 24"><path fill="currentColor" d="M12.337 0c-.475 0-.861 1.016-.861 2.269 0 .527.069 1.011.183 1.396a8.514 8.514 0 0 0-3.961 1.22 5.229 5.229 0 0 0-.595-1.093c-.606-.866-1.34-1.436-1.79-1.43a.381.381 0 0 0-.217.066c-.39.273-.123 1.326.596 2.353.267.381.559.705.84.948a8.683 8.683 0 0 0-1.528 1.716h1.734a7.179 7.179 0 0 1 5.381-2.421 7.18 7.18 0 0 1 5.382 2.42h1.733a8.687 8.687 0 0 0-1.32-1.53c.35-.249.735-.643 1.078-1.133.719-1.027.986-2.08.596-2.353a.382.382 0 0 0-.217-.065c-.45-.007-1.184.563-1.79 1.43a4.897 4.897 0 0 0-.676 1.325 8.52 8.52 0 0 0-3.899-1.42c.12-.39.193-.887.193-1.429 0-1.253-.386-2.269-.862-2.269zM1.624 9.443v5.162h1.358v-1.968h1.64v1.968h1.357V9.443H4.62v1.838H2.98V9.443zm5.912 0v5.162h3.21v-1.108H8.893v-.95h1.64v-1.142h-1.64v-.84h1.853V9.443zm4.698 0v5.162h3.218v-1.362h-1.86v-3.8zm4.706 0v5.162h1.364v-2.643l1.357 1.225 1.35-1.232v2.65h1.365V9.443h-.614l-2.1 1.914-2.109-1.914zm-11.82 7.28a8.688 8.688 0 0 0 1.412 1.548 5.206 5.206 0 0 0-.841.948c-.719 1.027-.985 2.08-.596 2.353.39.273 1.289-.338 2.007-1.364a5.23 5.23 0 0 0 .595-1.092 8.514 8.514 0 0 0 3.961 1.219 5.01 5.01 0 0 0-.183 1.396c0 1.253.386 2.269.861 2.269.476 0 .862-1.016.862-2.269 0-.542-.072-1.04-.193-1.43a8.52 8.52 0 0 0 3.9-1.42c.121.4.352.865.675 1.327.719 1.026 1.617 1.637 2.007 1.364.39-.273.123-1.326-.596-2.353-.343-.49-.727-.885-1.077-1.135a8.69 8.69 0 0 0 1.202-1.36h-1.771a7.174 7.174 0 0 1-5.227 2.252 7.174 7.174 0 0 1-5.226-2.252z"/></symbol>
+    <symbol id="i-opencontainersinitiative" viewBox="0 0 24 24"><path fill="currentColor" d="M0 0v24h24V0zm20.547 20.431H3.448V3.573h17.104V20.43zm-5.155-9.979h3.436v8.255h-3.436zm0-5.16h3.436v3.436h-3.436zm-6.789 9.976V8.732h5.074v-3.44H5.164v13.415h8.513v-3.44Z"/></symbol>
+    <symbol id="i-javascript" viewBox="0 0 24 24"><path fill="currentColor" d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/></symbol>
+    <symbol id="i-manual" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5 11 20l2.4-6.6L20 11z"/><path d="m13.4 13.4 5 5"/></g></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 12.5 10 5 10-5"/><path d="m2 17 10 5 10-5"/></g></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9M12 3C9.5 5.5 8.2 8.5 8.2 12s1.3 6.5 3.8 9"/></g></symbol>
+    <symbol id="i-pass" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h16"/><path d="m13 6 6 6-6 6"/></g></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/></g></symbol>
+    <symbol id="i-zip" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/><path d="M10 4h1M10 7h1M10 10h1"/><rect x="9" y="13" width="3" height="4" rx="0.5"/></g></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><path d="M9 14h6"/></g></symbol>
+    <symbol id="i-rename" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/></g></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></g></symbol>
+    <symbol id="i-bucket" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="m4 6 1.8 12.8C6 20.1 8.8 21 12 21s6-.9 6.2-2.2L20 6"/></g></symbol>
+    <symbol id="i-hook" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6" r="3"/><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="m10.5 8.6-3 5.8M13.5 8.6l3 5.8M9 17h6"/></g></symbol>
+    <symbol id="i-script" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/><path d="m10 12-2 2.5 2 2.5M14 12l2 2.5-2 2.5"/></g></symbol>
+  </svg>
   <header class="top">
     <div class="wrap top-row">
       <a class="brand" href="#" aria-label="DeployMatic home">
@@ -61,29 +84,93 @@
     <section id="how" class="band">
       <div class="wrap">
         <h2>Four stages, one pipeline</h2>
-        <p class="section-lede">Every deploy, from a webhook or a button, runs the same explicit pipeline.</p>
-        <ol class="stages">
-          <li>
-            <span class="stage-num">01</span>
-            <h3>Trigger</h3>
-            <p>An OIDC token from GitHub Actions or GitLab CI, a signed GitHub/GitLab webhook (release, tag, push, Deployment), or a manual dispatch from the admin UI.</p>
-          </li>
-          <li>
-            <span class="stage-num">02</span>
-            <h3>Fetch</h3>
-            <p>The version is checked against its pattern and resolved once: an OCI image or ORAS layers, GitHub Release assets, or an HTTPS archive, verified with cosign or a checksum.</p>
-          </li>
-          <li>
-            <span class="stage-num">03</span>
-            <h3>Transform</h3>
-            <p>Optional, sandboxed preparation: extract tar, tar.gz or zip, pick a subdirectory, strip a prefix, rename, or run a QuickJS script. Strict limits, no links, no traversal.</p>
-          </li>
-          <li>
-            <span class="stage-num">04</span>
-            <h3>Target</h3>
-            <p>The digest-pinned reference or the prepared tree is handed to the destination declared on the server, one deploy at a time per environment.</p>
-          </li>
-        </ol>
+        <p class="section-lede">Every deploy, from a webhook or a button, runs the same explicit pipeline. Each stage takes one of the types below; the examples cycle through combinations that fit together.</p>
+        <div class="pipeline" id="pipeline">
+          <ol class="stages">
+            <li class="stage" data-stage="trigger">
+              <span class="stage-num">01</span>
+              <h3>Trigger</h3>
+              <div class="pick" style="--c: #2088ff">
+                <span class="pick-icon"><svg class="ic" aria-hidden="true"><use href="#i-githubactions"/></svg></span>
+                <span class="pick-text"><strong>GitHub Actions</strong><small>OIDC token for environment production</small></span>
+              </div>
+              <ul class="opts" aria-label="Supported triggers">
+                <li class="opt on" data-opt="gha" style="--c: #2088ff"><svg class="ic" aria-hidden="true"><use href="#i-githubactions"/></svg>GitHub Actions</li>
+                <li class="opt" data-opt="glci" style="--c: #e24329"><svg class="ic" aria-hidden="true"><use href="#i-gitlab"/></svg>GitLab CI</li>
+                <li class="opt" data-opt="ghwh" style="--c: #181717"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>GitHub webhook</li>
+                <li class="opt" data-opt="glwh" style="--c: #e24329"><svg class="ic" aria-hidden="true"><use href="#i-gitlab"/></svg>GitLab webhook</li>
+                <li class="opt" data-opt="manual" style="--c: #c93c0a"><svg class="ic" aria-hidden="true"><use href="#i-manual"/></svg>Admin UI</li>
+              </ul>
+              <p>An OIDC token from GitHub Actions or GitLab CI, a signed GitHub/GitLab webhook (release, tag, push, Deployment), or a manual dispatch from the admin UI.</p>
+            </li>
+            <li class="stage" data-stage="fetch">
+              <span class="stage-num">02</span>
+              <h3>Fetch</h3>
+              <div class="pick" style="--c: #262261">
+                <span class="pick-icon"><svg class="ic" aria-hidden="true"><use href="#i-opencontainersinitiative"/></svg></span>
+                <span class="pick-text"><strong>OCI image</strong><small>ghcr.io/acme/api:v1.4.2 → sha256:9f2c…, cosign</small></span>
+              </div>
+              <ul class="opts" aria-label="Supported sources">
+                <li class="opt on" data-opt="oci" style="--c: #262261"><svg class="ic" aria-hidden="true"><use href="#i-opencontainersinitiative"/></svg>OCI image</li>
+                <li class="opt" data-opt="oras" style="--c: #4f46e5"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg>ORAS files</li>
+                <li class="opt" data-opt="ghrel" style="--c: #181717"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>GitHub Release</li>
+                <li class="opt" data-opt="https" style="--c: #0f766e"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg>HTTPS archive</li>
+              </ul>
+              <p>The version is checked against its pattern and resolved once to a digest or checksum, verified with cosign or SHA-256.</p>
+            </li>
+            <li class="stage" data-stage="transform">
+              <span class="stage-num">03</span>
+              <h3>Transform</h3>
+              <div class="pick" style="--c: #64748b">
+                <span class="pick-icon"><svg class="ic" aria-hidden="true"><use href="#i-pass"/></svg></span>
+                <span class="pick-text"><strong>As built</strong><small>Nothing to prepare: the image ships as built</small></span>
+              </div>
+              <ul class="opts" aria-label="Supported steps">
+                <li class="opt on" data-opt="none" style="--c: #64748b"><svg class="ic" aria-hidden="true"><use href="#i-pass"/></svg>As built</li>
+                <li class="opt" data-opt="tar" style="--c: #a16207"><svg class="ic" aria-hidden="true"><use href="#i-archive"/></svg>Extract tar</li>
+                <li class="opt" data-opt="zip" style="--c: #a16207"><svg class="ic" aria-hidden="true"><use href="#i-zip"/></svg>Extract zip</li>
+                <li class="opt" data-opt="subdir" style="--c: #a16207"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Subdirectory</li>
+                <li class="opt" data-opt="rename" style="--c: #a16207"><svg class="ic" aria-hidden="true"><use href="#i-rename"/></svg>Rename</li>
+                <li class="opt" data-opt="js" style="--c: #d4b106"><svg class="ic" aria-hidden="true"><use href="#i-javascript"/></svg>QuickJS</li>
+              </ul>
+              <p>Optional, sandboxed preparation of file artifacts. Strict limits, no links, no traversal; images ship as built.</p>
+            </li>
+            <li class="stage" data-stage="target">
+              <span class="stage-num">04</span>
+              <h3>Target</h3>
+              <div class="pick" style="--c: #326ce5">
+                <span class="pick-icon"><svg class="ic" aria-hidden="true"><use href="#i-kubernetes"/></svg></span>
+                <span class="pick-text"><strong>Kubernetes</strong><small>set image on deployment/api, wait for rollout</small></span>
+              </div>
+              <ul class="opts" aria-label="Supported targets">
+                <li class="opt on" data-opt="kubernetes" style="--c: #326ce5"><svg class="ic" aria-hidden="true"><use href="#i-kubernetes"/></svg>Kubernetes</li>
+                <li class="opt" data-opt="helm" style="--c: #0f1689"><svg class="ic" aria-hidden="true"><use href="#i-helm"/></svg>Helm</li>
+                <li class="opt" data-opt="compose" style="--c: #1d63ed"><svg class="ic" aria-hidden="true"><use href="#i-docker"/></svg>Compose</li>
+                <li class="opt" data-opt="ssh" style="--c: #0f172a"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg>SSH</li>
+                <li class="opt" data-opt="s3" style="--c: #3f8624"><svg class="ic" aria-hidden="true"><use href="#i-bucket"/></svg>S3 + CloudFront</li>
+                <li class="opt" data-opt="webhook" style="--c: #7c3aed"><svg class="ic" aria-hidden="true"><use href="#i-hook"/></svg>Webhook</li>
+                <li class="opt" data-opt="script" style="--c: #334155"><svg class="ic" aria-hidden="true"><use href="#i-script"/></svg>Script</li>
+              </ul>
+              <p>Handed to the destination declared on the server, pinned by digest, one deploy at a time per environment.</p>
+            </li>
+          </ol>
+          <div class="pipeline-bar">
+            <p class="pipeline-caption">Example: <b>Web API on Kubernetes</b></p>
+            <div class="pipeline-dots" role="group" aria-label="Examples">
+              <button type="button" aria-pressed="true" aria-label="Web API on Kubernetes"></button>
+              <button type="button" aria-pressed="false" aria-label="Static site from a GitHub release"></button>
+              <button type="button" aria-pressed="false" aria-label="Chart upgrade from GitLab CI"></button>
+              <button type="button" aria-pressed="false" aria-label="Rollback from the admin panel"></button>
+              <button type="button" aria-pressed="false" aria-label="Docs from a GitLab tag"></button>
+              <button type="button" aria-pressed="false" aria-label="Release-stamped site files"></button>
+              <button type="button" aria-pressed="false" aria-label="A VM behind SSH"></button>
+              <button type="button" aria-pressed="false" aria-label="An app with its own zip"></button>
+              <button type="button" aria-pressed="false" aria-label="Hand-off to another platform"></button>
+              <button type="button" aria-pressed="false" aria-label="Your own deploy program"></button>
+            </div>
+            <button type="button" class="pipeline-toggle" aria-pressed="false" hidden>Pause</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -200,15 +287,6 @@
 <pre class="code small"><code>deployer serve deployer.yaml</code></pre>
           </div>
         </div>
-        <div class="setup-ops">
-          <h3>Install, reinstall, update or uninstall</h3>
-          <p>Run with no arguments for an interactive menu, or name the action to skip it. Every download is verified against the release checksums, and the checksums against the release workflow's Sigstore signature when <code>cosign</code> is installed (<code>--require-signature</code> makes it mandatory); configuration and data are only deleted with <code>--purge</code>.</p>
-<pre class="code small"><code>curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- install --service
-curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update
-curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- reinstall --version v0.2.1
-curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- uninstall</code></pre>
-          <p class="fine">Prefer to do it by hand? Download the archive from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a> and run <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>.</p>
-        </div>
       </div>
     </section>
   </main>
@@ -234,6 +312,110 @@ curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- uninstall<
         });
       });
     });
+
+    // Pipeline examples: cycle through coherent combinations of stage types.
+    // The first example is in the markup, so the section reads the same without JS.
+    (function () {
+      var root = document.getElementById("pipeline");
+      if (!root) return;
+      var DATA = {"stages": {"trigger": {"gha": ["GitHub Actions", "githubactions", "#2088ff"], "glci": ["GitLab CI", "gitlab", "#e24329"], "ghwh": ["GitHub webhook", "github", "#181717"], "glwh": ["GitLab webhook", "gitlab", "#e24329"], "manual": ["Admin UI", "manual", "#c93c0a"]}, "fetch": {"oci": ["OCI image", "opencontainersinitiative", "#262261"], "oras": ["ORAS files", "layers", "#4f46e5"], "ghrel": ["GitHub Release", "github", "#181717"], "https": ["HTTPS archive", "globe", "#0f766e"]}, "transform": {"none": ["As built", "pass", "#64748b"], "tar": ["Extract tar", "archive", "#a16207"], "zip": ["Extract zip", "zip", "#a16207"], "subdir": ["Subdirectory", "folder", "#a16207"], "rename": ["Rename", "rename", "#a16207"], "js": ["QuickJS", "javascript", "#d4b106"]}, "target": {"kubernetes": ["Kubernetes", "kubernetes", "#326ce5"], "helm": ["Helm", "helm", "#0f1689"], "compose": ["Compose", "docker", "#1d63ed"], "ssh": ["SSH", "terminal", "#0f172a"], "s3": ["S3 + CloudFront", "bucket", "#3f8624"], "webhook": ["Webhook", "hook", "#7c3aed"], "script": ["Script", "script", "#334155"]}}, "scenarios": [{"name": "Web API on Kubernetes", "trigger": [["gha"], "OIDC token for environment production"], "fetch": [["oci"], "ghcr.io/acme/api:v1.4.2 → sha256:9f2c…, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["kubernetes"], "set image on deployment/api, wait for rollout"]}, {"name": "Static site from a GitHub release", "trigger": [["ghwh"], "release published: v2.0.0"], "fetch": [["ghrel"], "site-v2.0.0.tar.gz, SHA-256 checked"], "transform": [["tar", "subdir"], "Extract tar.gz, keep only dist/"], "target": [["s3"], "Assets first, then HTML, then invalidation"]}, {"name": "Chart upgrade from GitLab CI", "trigger": [["glci"], "OIDC token for tag v3.1.0"], "fetch": [["oci"], "registry.gitlab.com/acme/web:v3.1.0, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["helm"], "upgrade --install with image@sha256, atomic"]}, {"name": "Rollback from the admin panel", "trigger": [["manual"], "An admin picks v1.4.1 from the history"], "fetch": [["oci"], "ghcr.io/acme/api:v1.4.1 → sha256:41ab…, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["compose"], "pull and up -d, pinned to the digest"]}, {"name": "Docs from a GitLab tag", "trigger": [["glwh"], "tag push: docs-1.3"], "fetch": [["https"], "dl.acme.dev/docs-1.3.zip, SHA-256 checked"], "transform": [["zip", "subdir"], "Extract zip, strip the site/ prefix"], "target": [["s3"], "Sync to the bucket, no-cache for HTML"]}, {"name": "Release-stamped site files", "trigger": [["gha"], "OIDC token for tag v5.0.0"], "fetch": [["oras"], "ghcr.io/acme/web-files:v5.0.0, cosign"], "transform": [["js"], "A QuickJS function writes version.json"], "target": [["s3"], "Sync, then CloudFront invalidation"]}, {"name": "A VM behind SSH", "trigger": [["ghwh"], "Deployment created for production"], "fetch": [["oci"], "ghcr.io/acme/worker:v0.8.3, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["ssh"], "One fixed command, key pinned with command="]}, {"name": "An app with its own zip", "trigger": [["gha"], "OIDC token for tag v1.2.0"], "fetch": [["ghrel"], "app-v1.2.0.zip, SHA-256 checked"], "transform": [["zip", "rename"], "Extract zip, rename app.html → index.html"], "target": [["s3"], "Assets first, then HTML, then invalidation"]}, {"name": "Hand-off to another platform", "trigger": [["glci"], "OIDC token for environment staging"], "fetch": [["oci"], "registry.gitlab.com/acme/svc:v2.4.0, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["webhook"], "Signed POST with the verified digest"]}, {"name": "Your own deploy program", "trigger": [["glwh"], "release created: v0.9.0"], "fetch": [["oci"], "registry.gitlab.com/acme/tool:v0.9.0, cosign"], "transform": [["none"], "Nothing to prepare: the image ships as built"], "target": [["script"], "/opt/deploy/run with version and digest as arguments"]}]};
+      var ORDER = ["trigger", "fetch", "transform", "target"];
+      var STEP_MS = 320;
+      var HOLD_MS = 4200;
+      var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var stages = {};
+      ORDER.forEach(function (id) {
+        var li = root.querySelector('[data-stage="' + id + '"]');
+        stages[id] = {
+          li: li,
+          pick: li.querySelector(".pick"),
+          use: li.querySelector(".pick-icon use"),
+          label: li.querySelector(".pick-text strong"),
+          detail: li.querySelector(".pick-text small"),
+          opts: li.querySelectorAll(".opt")
+        };
+      });
+      var caption = root.querySelector(".pipeline-caption b");
+      var dots = root.querySelectorAll(".pipeline-dots button");
+      var toggle = root.querySelector(".pipeline-toggle");
+      var current = 0;
+      var timers = [];
+      var paused = reduced;
+      var hovering = false;
+      var visible = true;
+
+      function clearTimers() {
+        timers.forEach(clearTimeout);
+        timers = [];
+      }
+
+      function setStage(id, pick) {
+        var s = stages[id];
+        var types = DATA.stages[id];
+        var lead = types[pick[0][0]];
+        s.pick.style.setProperty("--c", lead[2]);
+        s.use.setAttribute("href", "#i-" + lead[1]);
+        s.label.textContent = pick[0].map(function (t) { return types[t][0]; }).join(" → ");
+        s.detail.textContent = pick[1];
+        s.opts.forEach(function (o) {
+          o.classList.toggle("on", pick[0].indexOf(o.dataset.opt) !== -1);
+        });
+        if (reduced) return;
+        // Restart the swap and flow animations.
+        s.li.classList.remove("hot");
+        void s.li.offsetWidth;
+        s.li.classList.add("hot");
+      }
+
+      function show(index) {
+        clearTimers();
+        current = (index + DATA.scenarios.length) % DATA.scenarios.length;
+        var sc = DATA.scenarios[current];
+        caption.textContent = sc.name;
+        dots.forEach(function (d, i) { d.setAttribute("aria-pressed", String(i === current)); });
+        ORDER.forEach(function (id, i) {
+          if (reduced) setStage(id, sc[id]);
+          else timers.push(setTimeout(function () { setStage(id, sc[id]); }, i * STEP_MS));
+        });
+        schedule();
+      }
+
+      function schedule() {
+        if (paused || hovering || !visible || document.hidden) return;
+        timers.push(setTimeout(function () { show(current + 1); }, ORDER.length * STEP_MS + HOLD_MS));
+      }
+
+      function resume() {
+        clearTimers();
+        schedule();
+      }
+
+      dots.forEach(function (d, i) {
+        d.addEventListener("click", function () { show(i); });
+      });
+      toggle.hidden = false;
+      function syncToggle() {
+        toggle.setAttribute("aria-pressed", String(paused));
+        toggle.textContent = paused ? "Play" : "Pause";
+      }
+      syncToggle();
+      toggle.addEventListener("click", function () {
+        paused = !paused;
+        syncToggle();
+        if (paused) clearTimers(); else show(current + 1);
+      });
+      var stageList = root.querySelector(".stages");
+      stageList.addEventListener("mouseenter", function () { hovering = true; clearTimers(); });
+      stageList.addEventListener("mouseleave", function () { hovering = false; resume(); });
+      document.addEventListener("visibilitychange", resume);
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(function (entries) {
+          visible = entries[0].isIntersecting;
+          resume();
+        }, { threshold: 0.3 }).observe(root);
+      }
+      schedule();
+    })();
   </script>
 </body>
 </html>
