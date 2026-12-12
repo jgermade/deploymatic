@@ -265,6 +265,7 @@ const SPA_PAGES: &[&str] = &[
     "/admin",
     "/account",
     "/styleguide",
+    "/version",
 ];
 
 // --- Security headers & response helpers -----------------------------------

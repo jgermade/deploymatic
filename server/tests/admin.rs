@@ -471,6 +471,10 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
         .expect("state json");
     assert_eq!(unauth_state["setup_mode"], false);
     assert!(unauth_state["user"].is_null());
+    assert!(
+        unauth_state.get("version").is_none(),
+        "the running version is only shown to signed-in users"
+    );
 
     // Unauthorized email gets the same redirect without sending any email.
     let res = post_form(
@@ -535,6 +539,38 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
         .await
         .expect("state json");
     assert_eq!(state["user"]["email"], "ops@example.com");
+    assert_eq!(state["version"]["current"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(state["version"]["update_available"], false);
+    assert!(state["version"]["latest"].is_null());
+
+    // Once the update check finds a newer release, signed-in users see it.
+    let current = deployer::version::Version::current();
+    h.app.set_latest_release(
+        deployer::version::Version {
+            major: current.major + 1,
+            minor: 0,
+            patch: 0,
+        },
+        1_700_000_100,
+    );
+    let state: serde_json::Value = h
+        .http
+        .get(format!("{}/api/admin/state", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("authed state")
+        .json()
+        .await
+        .expect("state json");
+    let next = format!("{}.0.0", current.major + 1);
+    assert_eq!(state["version"]["latest"], next.as_str());
+    assert_eq!(state["version"]["update_available"], true);
+    assert_eq!(state["version"]["checked_at"], 1_700_000_100);
+    assert_eq!(
+        state["version"]["release_url"],
+        format!("https://github.com/jgermade/deploymatic/releases/tag/v{next}").as_str()
+    );
     let csrf = state["user"]["csrf_token"]
         .as_str()
         .expect("csrf")
@@ -2731,6 +2767,7 @@ async fn spa_routes_serve_index_without_404() {
         "/admin",
         "/account",
         "/styleguide",
+        "/version",
     ] {
         // The canonical URL ends with a slash and serves the SPA.
         let resp = h

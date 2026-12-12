@@ -1082,6 +1082,72 @@ button.link {
   }
 }
 
+/* --- Update banner (owners, when a newer release exists) ------------------ */
+.update-banner-wrap {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-4) var(--gutter) 0;
+}
+
+/* Leave room for the floating bell and account controls on desktop. */
+@media (min-width: 960px) {
+  .update-banner-wrap {
+    padding-right: calc(var(--gutter) + 120px);
+  }
+}
+
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--brand);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+
+.update-banner-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.subnav-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: var(--space-2);
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.meta-val a {
+  color: var(--accent);
+}
+
+.code-block.version-command code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.version-note {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+}
+
+.version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
 /* --- Footer -------------------------------------------------------------- */
 .site-footer {
   margin-top: var(--space-10);

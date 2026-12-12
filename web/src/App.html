@@ -31,7 +31,7 @@
 
   $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
   $: deployId = deployMatch ? Number(deployMatch[1]) : null;
-  $: isAdminRoute = ["/admin", "/users", "/audit", "/settings", "/styleguide"].includes(store.path);
+  $: isAdminRoute = ["/admin", "/users", "/audit", "/settings", "/styleguide", "/version"].includes(store.path);
   // Desktop lists the audit log in the side navigation; the mobile tab bar has no
   // room for it, so there it stays a tab of Admin (which then reads as current).
   $: isAuditRoute = store.path === "/audit";
@@ -59,6 +59,31 @@
               : "Dashboard";
 
   const go = (to) => navigate(to);
+
+  // Owners see a banner when a newer release exists, until they dismiss that version.
+  const DISMISS_KEY = "deployer.update-dismissed";
+  let dismissedUpdate = (() => {
+    try {
+      return window.localStorage.getItem(DISMISS_KEY) || "";
+    } catch (e) {
+      return "";
+    }
+  })();
+  $: updateBanner = Boolean(
+    canManageSettings &&
+      store.version &&
+      store.version.update_available &&
+      store.version.latest !== dismissedUpdate &&
+      store.path !== "/version",
+  );
+  const dismissUpdate = () => {
+    dismissedUpdate = store.version.latest;
+    try {
+      window.localStorage.setItem(DISMISS_KEY, dismissedUpdate);
+    } catch (e) {
+      // Private mode: the banner is hidden until the next reload.
+    }
+  };
 
   // Confirm dialog: Esc, backdrop, close button and swipe-down all cancel.
   const onConfirmCancel = (ev) => {
@@ -248,6 +273,18 @@
       </div>
     </header>
 
+    <div :if="updateBanner" class="update-banner-wrap">
+      <div class="update-banner" role="status">
+        <span>
+          <b>DeployMatic v{{ store.version.latest }}</b> is available. This server runs v{{ store.version.current }}.
+        </span>
+        <span class="update-banner-actions">
+          <a href="/version/" class="btn sm" @click.prevent="go('/version/')">How to update</a>
+          <button type="button" class="btn ghost sm" @click="dismissUpdate">Dismiss</button>
+        </span>
+      </div>
+    </div>
+
     <div class="app-main" id="main" tabindex="-1">
       <DeployDetailPage :if="deployId" :deploy-id="deployId" />
       <ProjectsPage :elseif="store.path === '/deploys' || store.path === '/projects'" />
@@ -261,7 +298,7 @@
 
     <footer class="site-footer">
       <div class="site-footer-inner">
-        <span class="mono muted">DeployMatic · control plane</span>
+        <span class="mono muted">DeployMatic{{ store.version ? ` v${store.version.current}` : "" }} · control plane</span>
       </div>
     </footer>
   </div>
