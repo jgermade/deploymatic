@@ -8,7 +8,10 @@ RUN pnpm install --frozen-lockfile
 COPY web ./
 RUN pnpm run build
 
-FROM rust:1.89-bookworm AS builder
+# Latest stable Rust 1.x, like CI and the release binaries (`rustup default stable`):
+# the release workflow runs `cargo update`, and a pinned old compiler falls behind
+# the dependencies' minimum Rust version (1.89 broke on aws-* requiring 1.94.1).
+FROM rust:1-bookworm AS builder
 WORKDIR /src
 
 # Build the release binary from the workspace (embedding web/dist/).
