@@ -92,14 +92,24 @@ an explicit **4-stage pipeline**:
   - Keyless Sigstore signature of `SHA256SUMS.txt`, verified by `setup.sh`.
   - A signed multi-arch container image on GHCR, by digest.
   - First exercised by the next release.
+- **Helm chart (done, 2026-12-12)**:
+  - `deploy/helm/deploymatic`, published signed to
+    `oci://ghcr.io/jgermade/charts/deploymatic` by each release, pinned to the release
+    image by digest. Per-namespace RBAC for the `kubernetes` and `helm` targets; the
+    release namespace is refused unless explicitly allowed.
+  - The image now includes `cosign`, `kubectl` and `helm` (Helm 4) and runs as UID 10001.
 - **Next**:
   - Webhook target options (headers, method, payload template). Pending user approval,
     because they change the config schema.
   - Deciding whether the server should reject shared targets.
   - External smoke tests: `cosign`, a live Kubernetes/Helm cluster, AWS S3/CloudFront,
     and a live GitHub App with the Release asset wait.
-  - Cut a release to validate the signing and image jobs, and make the GHCR package
-    public.
+  - Cut a release to validate the signing, image and chart jobs, and make the GHCR
+    packages (`deploymatic`, `charts/deploymatic`) public.
+  - A Docker build in CI, so the Dockerfile breaks before a release (pending approval:
+    it changes `.github/workflows/`).
+  - Move the `helm` target from `--atomic` to `--rollback-on-failure` once Helm 3
+    support is dropped (Helm 4 warns that `--atomic` is deprecated).
   - The one-click update for systemd installs (see [updates.md](updates.md)).
 
 ## Schedule
@@ -122,6 +132,7 @@ gantt
     Shared-target policy decision                   :p6b, 2026-12-13, 1d
     External smoke tests (cosign/k8s/S3/GH App)     :p6c, after p6a, 3d
     Signed releases and container image             :done, u2, 2026-12-12, 1d
+    Helm chart on GHCR, kubectl and helm in image   :done, hc, 2026-12-12, 1d
     First signed release                            :u2d, 2026-12-13, 1d
     One-click update for systemd installs           :u3, after u2d, 4d
 ```

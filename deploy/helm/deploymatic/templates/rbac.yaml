@@ -1,0 +1,34 @@
+{{- range .Values.rbac.namespaces }}
+{{- if not .name }}
+{{- fail "every rbac.namespaces entry needs a name" }}
+{{- end }}
+{{- if and (eq .name $.Release.Namespace) (not .allowOwnNamespace) }}
+{{- fail (printf "rbac.namespaces: %q is the namespace DeployMatic runs in; deploying its own release would stop the pod running the deploy. Set allowOwnNamespace: true on that entry only if you deploy other workloads there." .name) }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "deploymatic.fullname" $ }}
+  namespace: {{ .name }}
+  labels:
+    {{- include "deploymatic.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml (default $.Values.rbac.defaultRules .rules) | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "deploymatic.fullname" $ }}
+  namespace: {{ .name }}
+  labels:
+    {{- include "deploymatic.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "deploymatic.fullname" $ }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "deploymatic.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

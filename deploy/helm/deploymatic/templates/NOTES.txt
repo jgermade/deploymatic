@@ -1,0 +1,27 @@
+DeployMatic {{ .Chart.AppVersion }} is running as {{ include "deploymatic.fullname" . }} in {{ .Release.Namespace }}.
+Image: {{ include "deploymatic.image" . }}
+
+First start: with the admin panel enabled and no owner yet, DeployMatic starts in setup
+mode and prints a one-time setup token in its log:
+
+  kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "deploymatic.fullname" . }} | grep -A1 "Token:"
+
+{{- if .Values.ingress.enabled }}
+
+Open https://{{ (first .Values.ingress.hosts).host }}/setup to finish setup.
+{{- else }}
+
+Without an ingress, reach it with:
+
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "deploymatic.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
+
+DeployMatic speaks plain HTTP: put TLS in front of it (ingress or proxy).
+{{- if .Values.rbac.namespaces }}
+
+It may deploy into: {{ range $i, $ns := .Values.rbac.namespaces }}{{ if $i }}, {{ end }}{{ $ns.name }}{{ end }}.
+Leave `kubeconfig` unset in kubernetes and helm targets to use its service account.
+{{- end }}
+
+Do not let DeployMatic deploy its own release: the deploy would stop the pod running it.
+Update it with `helm upgrade` from outside (CI or by hand).

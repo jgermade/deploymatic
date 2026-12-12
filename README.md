@@ -124,9 +124,20 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
-  Or build it yourself with `docker build -t deployer .`. Mount `/etc/deployer`
-  (read-only config + cosign binary if needed) and `/var/lib/deployer` (SQLite
-  database).
+  Or build it yourself with `docker build -t deployer .`. The image includes `cosign`
+  (`/usr/local/bin/cosign`), `kubectl` and `helm`, and runs as UID/GID 10001. Mount
+  `/etc/deployer` (read-only config) and `/var/lib/deployer` (SQLite database, owned
+  by 10001; volumes from older self-built images need a `chown`).
+- **Kubernetes**: from the next release, each release also publishes a signed Helm
+  chart that runs the release image by digest:
+
+  ```bash
+  helm install deploymatic oci://ghcr.io/jgermade/charts/deploymatic \
+    --version <version> --namespace deploymatic --create-namespace -f values.yaml
+  ```
+
+  See [`deploy/helm/deploymatic`](deploy/helm/deploymatic/README.md) for values and
+  for granting deploy rights in other namespaces.
 
 Repository conventions:
 
