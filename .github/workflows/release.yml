@@ -429,7 +429,9 @@ jobs:
           helm package "${CHART_DIR}" --version "${VERSION}" --app-version "${TAG}" --destination dist
           PACKAGE="dist/deploymatic-${VERSION}.tgz"
 
+          # Helm keeps its own registry credentials; cosign reads ~/.docker/config.json.
           printf '%s' "${REGISTRY_PASSWORD}" | helm registry login ghcr.io --username "${REGISTRY_USER}" --password-stdin
+          printf '%s' "${REGISTRY_PASSWORD}" | cosign login ghcr.io --username "${REGISTRY_USER}" --password-stdin
           helm push "${PACKAGE}" "${REPO}" 2>&1 | tee push.log
           CHART_DIGEST="$(sed -n 's/^Digest: //p' push.log | tr -d '[:space:]')"
           [[ "${CHART_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the chart digest"; exit 1; }
