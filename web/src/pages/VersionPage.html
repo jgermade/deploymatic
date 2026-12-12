@@ -50,7 +50,7 @@
     </div>
 
     <p :if="!info.check_enabled" class="muted version-note">
-      The update check is off (<code>DEPLOYER_UPDATE_CHECK=off</code>). Remove the variable to check
+      The update check is off (<code>DEPLOYMATIC_UPDATE_CHECK=off</code>). Remove the variable to check
       GitHub for new releases every 12 hours.
     </p>
     <p :elseif="info.check_enabled" class="muted version-note">
@@ -63,8 +63,8 @@
     <h3>How to update</h3>
     <p class="muted version-note">
       Installed with the setup script or as a release binary: run this on the server. It verifies the
-      archive against the release checksums, replaces <code>/usr/local/bin/deployer</code> and restarts
-      the <code>deployer</code> service if it is running.
+      archive against the release checksums, replaces <code>/usr/local/bin/deploymatic</code> and restarts
+      the <code>deploymatic</code> service if it is running.
     </p>
     <pre class="code-block version-command" tabindex="0" aria-label="Update command"><code>{{ SETUP_UPDATE }}</code></pre>
     <div class="version-actions">

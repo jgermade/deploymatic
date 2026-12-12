@@ -118,7 +118,7 @@
       <option value="">None (unsigned)</option>
       <option :each="s in (secrets || [])" :value="s.name">{{ s.name }}</option>
     </select>
-    <p class="field-hint">Signs the body with HMAC-SHA256 in <code>X-Deployer-Signature</code>. Secrets are added in Keys.</p>
+    <p class="field-hint">Signs the body with HMAC-SHA256 in <code>X-Deploymatic-Signature</code>. Secrets are added in Keys.</p>
   </div>
 
   <div :else>

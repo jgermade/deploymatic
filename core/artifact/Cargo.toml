@@ -1,5 +1,5 @@
 [package]
-name = "deployer-artifact"
+name = "deploymatic-artifact"
 description = "Artifact resolution (tag to digest) and cosign verification"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-deployer-config.workspace = true
+deploymatic-config.workspace = true
 oci-client.workspace = true
 regex.workspace = true
 serde_json.workspace = true

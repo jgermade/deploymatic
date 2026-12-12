@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use deployer_config::Config;
-use deployer_oidc::{JwksFetcher, OidcError, TokenVerifier};
+use deploymatic_config::Config;
+use deploymatic_oidc::{JwksFetcher, OidcError, TokenVerifier};
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ const JWK_B: &str = include_str!("fixtures/test-only-rsa-b.jwk.json");
 const CONFIG: &str = r#"
 server:
   listen: 127.0.0.1:8080
-  database: /tmp/deployer.db
+  database: /tmp/deploymatic.db
   cosign_binary: /usr/local/bin/cosign
 issuers:
   github:
@@ -331,7 +331,7 @@ async fn oversized_and_garbage_tokens_are_rejected() {
         "",
         "abc",
         "a.b.c",
-        &"x".repeat(deployer_oidc::MAX_TOKEN_LEN + 1),
+        &"x".repeat(deploymatic_oidc::MAX_TOKEN_LEN + 1),
     ] {
         let err = verifier.verify(token).await.expect_err("garbage");
         assert!(matches!(err, OidcError::Malformed(_)), "{err}");
@@ -346,7 +346,7 @@ async fn rotated_key_is_picked_up_after_refresh_interval() {
     verifier.verify(&token_a(&claims())).await.expect("valid");
 
     fetcher.set(&[JWK_B]);
-    tokio::time::advance(deployer_oidc::MIN_REFRESH_INTERVAL).await;
+    tokio::time::advance(deploymatic_oidc::MIN_REFRESH_INTERVAL).await;
     let token_b = sign(&claims(), KEY_B, Some("test-key-b"), Algorithm::RS256);
     verifier
         .verify(&token_b)
@@ -369,7 +369,7 @@ async fn stale_cache_is_refreshed_and_kept_if_issuer_is_down() {
     verifier.verify(&token_a(&claims())).await.expect("valid");
 
     fetcher.fail();
-    tokio::time::advance(deployer_oidc::MAX_CACHE_AGE).await;
+    tokio::time::advance(deploymatic_oidc::MAX_CACHE_AGE).await;
     verifier
         .verify(&token_a(&claims()))
         .await
@@ -391,7 +391,7 @@ async fn failed_first_fetch_is_rate_limited() {
     assert_eq!(fetcher.count(), 1);
 
     fetcher.set(&[JWK_A]);
-    tokio::time::advance(deployer_oidc::MIN_REFRESH_INTERVAL).await;
+    tokio::time::advance(deploymatic_oidc::MIN_REFRESH_INTERVAL).await;
     verifier
         .verify(&token_a(&claims()))
         .await

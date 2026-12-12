@@ -1,6 +1,6 @@
 [package]
-name = "deployer-config"
-description = "Configuration schema, loading and validation for deployer"
+name = "deploymatic-config"
+description = "Configuration schema, loading and validation for deploymatic"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

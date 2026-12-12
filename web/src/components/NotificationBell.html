@@ -3,7 +3,7 @@
   // ones that finished since the panel was last opened, a dot while any is running.
   const [{ apiGet, navigate }, fmt] = await $importAll(["../lib/api.js", "../lib/format.js"]);
 
-  const SEEN_KEY = "deployer.activity.seenAt";
+  const SEEN_KEY = "deploymatic.activity.seenAt";
   const POLL_MS = 30000;
   const STATUS = {
     succeeded: "Succeeded",

@@ -4,7 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use deployer_config::{AdminConfig, SmtpConfig, SmtpTls, is_valid_email, is_valid_host};
+use deploymatic_config::{AdminConfig, SmtpConfig, SmtpTls, is_valid_email, is_valid_host};
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -158,7 +158,7 @@ impl Mailer for SmtpMailer {
             .map_err(|e| format!("invalid recipient address: {e}"))?;
         let transport = Self::build_transport(smtp)?;
         let body = format!(
-            "Your deployer sign-in code is: {code}\n\n\
+            "Your deploymatic sign-in code is: {code}\n\n\
              This code expires in {expires_minutes} minutes and can only be used once.\n\
              Origin: {}\n\n\
              If you did not request this code, you can ignore this email.\n",
@@ -167,7 +167,7 @@ impl Mailer for SmtpMailer {
         let message = Message::builder()
             .from(from)
             .to(recipient)
-            .subject("Your deployer sign-in code")
+            .subject("Your deploymatic sign-in code")
             .body(body)
             .map_err(|e| format!("cannot build OTP email: {e}"))?;
         transport

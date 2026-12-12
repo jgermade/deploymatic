@@ -9,8 +9,8 @@
 
 use std::fmt::Write as _;
 
-use deployer_config::{AdminRole, SmtpTls};
-use deployer_store::{AdminPasskeyRecord, AdminUser, DenialRecord, DeployRecord, Status};
+use deploymatic_config::{AdminRole, SmtpTls};
+use deploymatic_store::{AdminPasskeyRecord, AdminUser, DenialRecord, DeployRecord, Status};
 
 use crate::mailer::SmtpSettings;
 
@@ -938,7 +938,7 @@ fn layout(title: &str, body: &str) -> String {
          <head>\n\
            <meta charset=\"utf-8\">\n\
            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-           <title>{title} — deployer</title>\n\
+           <title>{title} — deploymatic</title>\n\
            <link rel=\"stylesheet\" href=\"/assets/admin.css\">\n\
          </head>\n\
          <body>\n\
@@ -984,7 +984,7 @@ fn topbar(email: &str, role: AdminRole, csrf_token: &str) -> String {
     };
     format!(
         "<header class=\"topbar\">\n\
-           <a class=\"topbar-brand\" href=\"/\"><span class=\"brand-mark\"></span>deployer // control</a>\n\
+           <a class=\"topbar-brand\" href=\"/\"><span class=\"brand-mark\"></span>deploymatic // control</a>\n\
            <nav class=\"topbar-nav\">\n\
              <a href=\"/\">Dispatch</a>\n\
              <a href=\"/passkeys\">Passkeys</a>\n\
@@ -1006,7 +1006,7 @@ fn topbar(email: &str, role: AdminRole, csrf_token: &str) -> String {
 
 fn footer() -> &'static str {
     "<footer class=\"site-footer\">\
-       <span>deployer // digest-pinned distribution line</span>\
+       <span>deploymatic // digest-pinned distribution line</span>\
        <span><a href=\"/styleguide\">UI Styleguide</a> &middot; <a href=\"/healthz\">Health</a> &middot; <a href=\"/metrics\">Metrics</a></span>\
      </footer>"
 }
@@ -1044,7 +1044,7 @@ pub(crate) fn login_page(
         }
         None => format!(
             "<div class=\"kicker\">Operator Access // Gate 01</div>\n\
-             <h1>deployer control</h1>\n\
+             <h1>deploymatic control</h1>\n\
              <p class=\"muted\">Authenticate with a hardware passkey or request a 6-digit one-time dispatch code by email.</p>\n\
              {flash}\n\
              <form method=\"post\" action=\"/auth/otp/request\">\n\
@@ -1133,7 +1133,7 @@ pub(crate) fn setup_page(view: &SetupView<'_>) -> String {
                  </div>\n\
                  <div>\n\
                    <label for=\"smtp-from\">From address</label>\n\
-                   <input id=\"smtp-from\" name=\"smtp_from\" type=\"email\" required value=\"{from}\" placeholder=\"deployer@example.com\">\n\
+                   <input id=\"smtp-from\" name=\"smtp_from\" type=\"email\" required value=\"{from}\" placeholder=\"deploymatic@example.com\">\n\
                  </div>\n\
                </div>\n\
                <div class=\"form-row\">\n\

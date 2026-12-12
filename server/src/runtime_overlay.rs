@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use deployer_config::{
+use deploymatic_config::{
     AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
     GitHubDeploymentRule, Name, Project, SecretRef, SecretValue, Target, VersionPattern,
 };
-use deployer_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
-use deployer_targets::{FetchSource, TransformStep};
+use deploymatic_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
+use deploymatic_targets::{FetchSource, TransformStep};
 use serde_json::Value;
 
 const DEFAULT_VERSION_PATTERN: &str = r"^v\d+\.\d+\.\d+$";
@@ -51,7 +51,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     // 3. Managed targets lookup map (including optional SSH private key paths).
     let (targets, target_ssh_keys) = load_managed_targets(store, &secrets);
 
-    // 4. Managed projects overlay (4-stage JSON -> typed deployer_config::Project + transforms + fetches + SSH keys + GitLab triggers).
+    // 4. Managed projects overlay (4-stage JSON -> typed deploymatic_config::Project + transforms + fetches + SSH keys + GitLab triggers).
     let mut transforms = HashMap::new();
     let mut ssh_identities = HashMap::new();
     let mut fetches = HashMap::new();
@@ -177,7 +177,7 @@ fn extract_fetch_source(val: &Value, secrets: &HashMap<String, String>) -> Optio
                 .get("asset_wait_secs")
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
-                .min(deployer_targets::fetch::MAX_ASSET_WAIT_SECS);
+                .min(deploymatic_targets::fetch::MAX_ASSET_WAIT_SECS);
             Some(FetchSource::GitHubRelease {
                 repo,
                 asset_template,
@@ -510,7 +510,7 @@ fn convert_managed_project(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .filter(|s| {
-                        let problem = deployer_config::sub_pattern_error(s);
+                        let problem = deploymatic_config::sub_pattern_error(s);
                         if let Some(problem) = problem {
                             tracing::warn!(project = %rec.name, problem, "skipping OIDC trigger");
                         }
@@ -811,7 +811,7 @@ pub(crate) fn default_oidc_audience(cfg: &Config) -> String {
     cfg.admin
         .as_ref()
         .map(|a| a.public_url.clone())
-        .unwrap_or_else(|| "https://deployer.local".to_owned())
+        .unwrap_or_else(|| "https://deploymatic.local".to_owned())
 }
 
 #[cfg(test)]
@@ -998,7 +998,7 @@ projects:
         assert_eq!(fetch(json!({ "asset_wait_secs": 600 })), 600);
         assert_eq!(
             fetch(json!({ "asset_wait_secs": 999_999 })),
-            deployer_targets::fetch::MAX_ASSET_WAIT_SECS
+            deploymatic_targets::fetch::MAX_ASSET_WAIT_SECS
         );
         assert_eq!(fetch(json!({ "asset_wait_secs": "10" })), 0);
     }

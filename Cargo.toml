@@ -9,12 +9,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-deployer-artifact = { path = "core/artifact" }
-deployer-config = { path = "core/config" }
-deployer-oidc = { path = "core/oidc" }
-deployer-policy = { path = "core/policy" }
-deployer-store = { path = "core/store" }
-deployer-targets = { path = "targets" }
+deploymatic-artifact = { path = "core/artifact" }
+deploymatic-config = { path = "core/config" }
+deploymatic-oidc = { path = "core/oidc" }
+deploymatic-policy = { path = "core/policy" }
+deploymatic-store = { path = "core/store" }
+deploymatic-targets = { path = "targets" }
 aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 aws-sdk-cloudfront = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }

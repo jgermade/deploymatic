@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use deployer_artifact::{Digest, Resolver, SignatureVerifier};
-use deployer_config::NotificationEvent;
-use deployer_store::Status;
+use deploymatic_artifact::{Digest, Resolver, SignatureVerifier};
+use deploymatic_config::NotificationEvent;
+use deploymatic_store::Status;
 
 use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget};
 use crate::notify::{DeployEvent, Notifier};

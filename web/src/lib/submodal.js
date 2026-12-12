@@ -1,5 +1,5 @@
 // Sub-modal helpers: a panel inside a dialog, over its body and footer
-// (see `.sub-modal-layer` in deployer.css). Pages keep the open/closing state
+// (see `.sub-modal-layer` in deploymatic.css). Pages keep the open/closing state
 // in their own reactive variables; these helpers only deal with the DOM.
 
 const EXIT_ANIMATIONS = new Set(["sub-modal-lift", "sub-modal-swap-out"]);

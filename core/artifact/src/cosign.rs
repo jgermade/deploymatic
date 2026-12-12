@@ -45,8 +45,10 @@ struct TempDockerConfig {
 impl TempDockerConfig {
     fn create(config_json: &str) -> Result<Self, std::io::Error> {
         let seq = DOCKER_CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("deployer-cosign-auth-{}-{seq}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "deploymatic-cosign-auth-{}-{seq}",
+            std::process::id()
+        ));
         let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700);
         builder.create(&dir)?;

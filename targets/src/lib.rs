@@ -1,4 +1,4 @@
-//! Deploy targets for deployer.
+//! Deploy targets for deploymatic.
 //!
 //! A target receives a [`Job`] whose every field has already been validated
 //! (names by the config, the version by policy, the digest by the resolver) and
@@ -21,7 +21,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deployer_config::Target;
+use deploymatic_config::Target;
 
 pub use fetch::FetchSource;
 pub use s3::{ArtifactSource, AwsObjectStore, ObjectStore, OciArtifactSource, Unavailable};
@@ -135,27 +135,27 @@ impl Job {
     /// Environment variables describing the job, for local programs.
     pub fn env(&self) -> Vec<(String, String)> {
         let mut vars = vec![
-            ("DEPLOYER_DEPLOY_ID".into(), self.deploy_id.to_string()),
-            ("DEPLOYER_PROJECT".into(), self.project.clone()),
-            ("DEPLOYER_ENVIRONMENT".into(), self.environment.clone()),
-            ("DEPLOYER_VERSION".into(), self.version.clone()),
-            ("DEPLOYER_IMAGE".into(), self.reference()),
-            ("DEPLOYER_DIGEST".into(), self.digest.clone()),
+            ("DEPLOYMATIC_DEPLOY_ID".into(), self.deploy_id.to_string()),
+            ("DEPLOYMATIC_PROJECT".into(), self.project.clone()),
+            ("DEPLOYMATIC_ENVIRONMENT".into(), self.environment.clone()),
+            ("DEPLOYMATIC_VERSION".into(), self.version.clone()),
+            ("DEPLOYMATIC_IMAGE".into(), self.reference()),
+            ("DEPLOYMATIC_DIGEST".into(), self.digest.clone()),
         ];
         if !self.trigger.kind.is_empty() {
-            vars.push(("DEPLOYER_TRIGGER_KIND".into(), self.trigger.kind.clone()));
+            vars.push(("DEPLOYMATIC_TRIGGER_KIND".into(), self.trigger.kind.clone()));
         }
         if let Some(ref tag) = self.trigger.tag {
-            vars.push(("DEPLOYER_TAG".into(), tag.clone()));
+            vars.push(("DEPLOYMATIC_TAG".into(), tag.clone()));
         }
         if let Some(ref branch) = self.trigger.branch {
-            vars.push(("DEPLOYER_BRANCH".into(), branch.clone()));
+            vars.push(("DEPLOYMATIC_BRANCH".into(), branch.clone()));
         }
         if let Some(ref sha) = self.trigger.sha {
-            vars.push(("DEPLOYER_SHA".into(), sha.clone()));
+            vars.push(("DEPLOYMATIC_SHA".into(), sha.clone()));
         }
         if let Some(ref repo) = self.trigger.repo {
-            vars.push(("DEPLOYER_REPO".into(), repo.clone()));
+            vars.push(("DEPLOYMATIC_REPO".into(), repo.clone()));
         }
         vars
     }

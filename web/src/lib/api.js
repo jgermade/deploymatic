@@ -197,7 +197,7 @@ export async function refreshState() {
       navigate("/", true);
     }
   } catch (e) {
-    notify("err", e.message || "Unable to reach deployer server.");
+    notify("err", e.message || "Unable to reach deploymatic server.");
   } finally {
     store.loading = false;
   }

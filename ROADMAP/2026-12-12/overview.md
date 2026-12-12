@@ -98,6 +98,12 @@ an explicit **4-stage pipeline**:
     image by digest. Per-namespace RBAC for the `kubernetes` and `helm` targets; the
     release namespace is refused unless explicitly allowed.
   - The image now includes `cosign`, `kubectl` and `helm` (Helm 4) and runs as UID 10001.
+- **Rename `deployer` → `deploymatic` (done, 2026-12-12; ships in the release after
+  v0.2.7)**: binary, crates, service, user, paths, `DEPLOYMATIC_*` variables,
+  `X-Deploymatic-*` headers, metrics. `setup.sh update` migrates systemd installs;
+  Docker and chart upgrade notes in the README.
+- **Landing**: the pipeline section cycles through coherent combinations of the
+  supported types per stage.
 - **Next**:
   - Webhook target options (headers, method, payload template). Pending user approval,
     because they change the config schema.
@@ -133,6 +139,8 @@ gantt
     External smoke tests (cosign/k8s/S3/GH App)     :p6c, after p6a, 3d
     Signed releases and container image             :done, u2, 2026-12-12, 1d
     Helm chart on GHCR, kubectl and helm in image   :done, hc, 2026-12-12, 1d
+    Rename deployer to deploymatic, migration       :done, rn, 2026-12-12, 1d
+    First release under the new name                :rn2, 2026-12-13, 1d
     First signed release                            :u2d, 2026-12-13, 1d
     One-click update for systemd installs           :u3, after u2d, 4d
 ```

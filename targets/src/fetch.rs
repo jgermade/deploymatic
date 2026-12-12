@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use deployer_config::SecretRef;
+use deploymatic_config::SecretRef;
 use sha2::{Digest as _, Sha256};
 
 use crate::TriggerContext;
@@ -137,7 +137,7 @@ pub async fn fetch_archive(
 
     let client = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
-        .user_agent("deployer")
+        .user_agent("deploymatic")
         .build()
         .map_err(|e| format!("cannot build fetch HTTP client: {e}"))?;
 

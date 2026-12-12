@@ -1,19 +1,19 @@
-//! Authorization decisions for deployer.
+//! Authorization decisions for deploymatic.
 //!
 //! This crate is the **only** place that decides whether a caller may act on a
 //! project/environment. It is pure: no I/O, no clock (the caller passes `now`), so
 //! every decision is deterministic and unit-testable.
 //!
-//! Token *authentication* (signature, issuer key) happens in `deployer-oidc`, which
+//! Token *authentication* (signature, issuer key) happens in `deploymatic-oidc`, which
 //! hands verified [`Claims`] to [`authorize`]. Time-based claims are checked again
 //! here so that the decision never depends on how the token was verified.
 
 mod claims;
 
 pub use claims::Claims;
-use deployer_config::{AdminRole, AllowRule, Config, Issuer, Name};
+use deploymatic_config::{AdminRole, AllowRule, Config, Issuer, Name};
 
-/// Tolerated clock skew between deployer and the token issuer, in seconds.
+/// Tolerated clock skew between deploymatic and the token issuer, in seconds.
 pub const CLOCK_SKEW_SECS: u64 = 30;
 
 /// What the caller wants to do.
@@ -151,7 +151,7 @@ fn rule_matches(rule: &AllowRule, claims: &Claims) -> bool {
 /// Matches a `sub` against a configured pattern. `*` stands for any run of
 /// characters (possibly empty) other than `:`, so it never spans segments;
 /// everything else is literal. Config validation keeps the first three
-/// segments literal (`deployer_config::sub_pattern_error`).
+/// segments literal (`deploymatic_config::sub_pattern_error`).
 pub fn sub_matches(pattern: &str, actual: &str) -> bool {
     if !pattern.contains('*') {
         return pattern == actual;

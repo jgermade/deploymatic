@@ -23,9 +23,9 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use deployer_config::{Name, VersionPattern};
-use deployer_policy::AdminAction;
-use deployer_store::{
+use deploymatic_config::{Name, VersionPattern};
+use deploymatic_policy::AdminAction;
+use deploymatic_store::{
     AuditFilter, ManagedProjectRecord, ManagedTargetRecord, NewAuditEntry, SshKeyRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -214,7 +214,7 @@ fn ssh_keys_dir<B: Backends>(app: &App<B>) -> PathBuf {
     let db = app.config().server.database.clone();
     let parent = db.parent().filter(|p| !p.as_os_str().is_empty());
     if db.to_string_lossy() == ":memory:" || parent == Some(Path::new("/")) {
-        std::env::temp_dir().join(format!("deployer-ssh-keys-{}", std::process::id()))
+        std::env::temp_dir().join(format!("deploymatic-ssh-keys-{}", std::process::id()))
     } else {
         parent.unwrap_or_else(|| Path::new(".")).join("ssh-keys")
     }
@@ -417,7 +417,7 @@ async fn ssh_keys_generate<B: Backends>(
 
     let out = match Command::new(&keygen)
         .args(["-q", "-t", "ed25519", "-N", "", "-C"])
-        .arg(format!("deployer:{name}"))
+        .arg(format!("deploymatic:{name}"))
         .arg("-f")
         .arg(&priv_path)
         .output()
@@ -877,7 +877,7 @@ const NOTIFICATION_KINDS: &[&str] = &[
 /// Admin-panel channels as the notifier takes them. Empty `events` means the
 /// default (succeeded and failed); unknown event names are ignored.
 pub(crate) fn ui_channels_from_setting(raw: Option<&str>) -> Vec<crate::UiChannel> {
-    use deployer_config::NotificationEvent;
+    use deploymatic_config::NotificationEvent;
     let stored: Vec<StoredNotification> = raw
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
@@ -1201,9 +1201,9 @@ async fn integrations_github_manifest_post<B: Backends>(
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| "local".to_owned());
     let app_display_name = if org.is_empty() {
-        format!("Deployer ({host_label})")
+        format!("DeployMatic ({host_label})")
     } else {
-        format!("Deployer {org}")
+        format!("DeployMatic {org}")
     }
     .chars()
     .take(34)
@@ -2833,12 +2833,12 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
                 check_pattern(&p).map_err(|e| format!("Trigger {}: {e}", i + 1))?;
             }
             if let Some(sub) = non_empty_str(t.get("sub"))
-                && let Some(problem) = deployer_config::sub_pattern_error(&sub)
+                && let Some(problem) = deploymatic_config::sub_pattern_error(&sub)
             {
                 return Err(format!("Trigger {}: OIDC subject: {problem}.", i + 1));
             }
             if let Some(role) = non_empty_str(t.get("min_role"))
-                && deployer_config::AdminRole::parse(&role).is_none()
+                && deploymatic_config::AdminRole::parse(&role).is_none()
             {
                 return Err(format!(
                     "Trigger {}: who may dispatch must be member, admin or owner.",

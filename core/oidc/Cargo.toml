@@ -1,5 +1,5 @@
 [package]
-name = "deployer-oidc"
+name = "deploymatic-oidc"
 description = "OIDC token validation with per-issuer JWKS caching"
 version.workspace = true
 edition.workspace = true
@@ -7,8 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-deployer-config.workspace = true
-deployer-policy.workspace = true
+deploymatic-config.workspace = true
+deploymatic-policy.workspace = true
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -10,14 +10,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use deployer::{
+use deploymatic::{
     App, Backends, DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, Job,
     NoopMailer, NoopNotifier, TargetRunner, router,
 };
-use deployer_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
-use deployer_config::{Config, GitHubAppConfig, Target};
-use deployer_oidc::{JwksFetcher, OidcError};
-use deployer_store::Store;
+use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_config::{Config, GitHubAppConfig, Target};
+use deploymatic_oidc::{JwksFetcher, OidcError};
+use deploymatic_store::Store;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ async fn start_mock_github() -> (String, Arc<MockGitHubState>) {
     (format!("http://{addr}"), state)
 }
 
-// --- Deployer test fakes ---------------------------------------------------
+// --- DeployMatic test fakes ---------------------------------------------------
 
 struct Fetcher;
 impl JwksFetcher for Fetcher {
@@ -263,7 +263,7 @@ impl Backends for GitHubBackends {
 static JTI: AtomicUsize = AtomicUsize::new(1);
 
 fn sign_oidc_token() -> String {
-    let now = deployer::now();
+    let now = deploymatic::now();
     let jti = format!("gh-test-{}", JTI.fetch_add(1, Ordering::SeqCst));
     let claims = json!({
         "iss": ISS,
@@ -435,7 +435,7 @@ async fn deploy_pipeline_reports_github_statuses_and_survives_github_outage() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(final_status, Some(deployer_store::Status::Succeeded));
+    assert_eq!(final_status, Some(deploymatic_store::Status::Succeeded));
 }
 
 #[tokio::test]
@@ -510,7 +510,7 @@ projects:
     let http = reqwest::Client::new();
     let url = format!("http://{addr}/v1/webhooks/github");
 
-    let sign = |body: &[u8]| format!("sha256={}", deployer::hmac_sha256_hex(secret, body));
+    let sign = |body: &[u8]| format!("sha256={}", deploymatic::hmac_sha256_hex(secret, body));
 
     // 1. Bad signature -> 401.
     let res = http
@@ -683,7 +683,7 @@ projects:
     tokio::spawn(async move { axum::serve(listener, service).await });
     let http = reqwest::Client::new();
     let url = format!("http://{addr}/v1/webhooks/github");
-    let sign = |body: &[u8]| format!("sha256={}", deployer::hmac_sha256_hex(secret, body));
+    let sign = |body: &[u8]| format!("sha256={}", deploymatic::hmac_sha256_hex(secret, body));
 
     // 1. Draft release is ignored (200 OK, no deploy queued).
     let draft_body = serde_json::to_vec(&json!({
@@ -799,7 +799,7 @@ projects:
     // Wait for tag deploy to succeed.
     for _ in 0..100 {
         if let Some(d) = app.store.get(tag_deploy_id).expect("get")
-            && d.status == deployer_store::Status::Succeeded
+            && d.status == deploymatic_store::Status::Succeeded
         {
             assert_eq!(d.version, "v4.2.0");
             return;
@@ -889,7 +889,7 @@ projects:
         "sender": { "login": "octocat" }
     }))
     .expect("json");
-    let sig = format!("sha256={}", deployer::hmac_sha256_hex(secret, &body));
+    let sig = format!("sha256={}", deploymatic::hmac_sha256_hex(secret, &body));
     let res = http
         .post(&url)
         .header("x-github-event", "push")
@@ -905,7 +905,7 @@ projects:
 
     for _ in 0..100 {
         if let Some(d) = app.store.get(id).expect("get")
-            && d.status == deployer_store::Status::Succeeded
+            && d.status == deploymatic_store::Status::Succeeded
         {
             assert_eq!(d.version, "main");
             let jobs = app.runner.jobs.lock().expect("lock");

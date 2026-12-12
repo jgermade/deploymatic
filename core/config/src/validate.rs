@@ -459,7 +459,7 @@ pub fn is_valid_email(value: &str) -> bool {
 
 /// Returns `true` if `value` is a valid hostname or IPv4 address.
 /// Checks a `sub` claim value that may hold `*` wildcards (see
-/// `deployer_policy`: `*` stands for any run of characters other than `:`).
+/// `deploymatic_policy`: `*` stands for any run of characters other than `:`).
 /// The first three `:`-separated segments must be literal, so a pattern can
 /// never widen who is trusted: `repo:owner/name:environment` or
 /// `project_path:group/project:ref_type`, never `repo:*` or `repo:owner/name:*`

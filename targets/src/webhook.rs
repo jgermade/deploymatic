@@ -2,7 +2,7 @@
 //!
 //! Sends a JSON POST carrying the digest-pinned artifact reference
 //! (`image@sha256:...`), optionally signed with HMAC-SHA256 via
-//! `X-Deployer-Signature: sha256=<hex>`. Redirects are disabled so the request
+//! `X-Deploymatic-Signature: sha256=<hex>`. Redirects are disabled so the request
 //! can never be bounced to an unintended host.
 
 use std::time::Duration;
@@ -77,7 +77,7 @@ pub async fn run(
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(Policy::none())
-        .user_agent("deployer")
+        .user_agent("deploymatic")
         .build()
         .map_err(|e| format!("cannot build webhook HTTP client: {e}"))?;
 
@@ -96,13 +96,13 @@ pub async fn run(
     let mut req = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header("x-deployer-event", "deploy")
-        .header("x-deployer-delivery", job.deploy_id.to_string())
+        .header("x-deploymatic-event", "deploy")
+        .header("x-deploymatic-delivery", job.deploy_id.to_string())
         .body(body.clone());
 
     if let Some(secret) = secret {
         let sig = hmac_sha256_hex(&secret, &body);
-        req = req.header("x-deployer-signature", format!("sha256={sig}"));
+        req = req.header("x-deploymatic-signature", format!("sha256={sig}"));
     }
 
     let res = req

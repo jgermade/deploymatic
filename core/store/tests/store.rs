@@ -1,4 +1,4 @@
-use deployer_store::{Denial, NewDeploy, Status, Store, StoreError};
+use deploymatic_store::{Denial, NewDeploy, Status, Store, StoreError};
 use serde_json::json;
 
 fn store() -> Store {
@@ -164,7 +164,8 @@ fn denials_are_recorded() {
 
 #[test]
 fn reopening_a_file_database_keeps_data() {
-    let path = std::env::temp_dir().join(format!("deployer-store-test-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("deploymatic-store-test-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let claims = json!({});
     let id = {
@@ -221,7 +222,7 @@ fn cancel_and_claim_queued_are_mutually_exclusive() {
 
 #[test]
 fn admin_otp_session_and_passkey_lifecycle() {
-    use deployer_store::AdminSession;
+    use deploymatic_store::AdminSession;
 
     let store = Store::open_in_memory().expect("open");
     let first = store
@@ -344,8 +345,8 @@ fn admin_otp_session_and_passkey_lifecycle() {
 
 #[test]
 fn initial_setup_and_admin_user_lifecycle() {
-    use deployer_config::AdminRole;
-    use deployer_store::{AdminSession, StoreError};
+    use deploymatic_config::AdminRole;
+    use deploymatic_store::{AdminSession, StoreError};
 
     let store = Store::open_in_memory().expect("open");
     assert!(!store.has_owner().expect("has_owner"));
@@ -496,7 +497,7 @@ fn initial_setup_and_admin_user_lifecycle() {
 
 #[test]
 fn filtered_deploys_matches_project_env_and_status() {
-    use deployer_store::DeployFilter;
+    use deploymatic_store::DeployFilter;
 
     let store = Store::open_in_memory().expect("open");
     let claims = json!({});
@@ -570,7 +571,7 @@ fn filtered_deploys_matches_project_env_and_status() {
 
 #[test]
 fn audit_log_ssh_keys_targets_and_projects_lifecycle() {
-    use deployer_store::{
+    use deploymatic_store::{
         AuditFilter, ManagedProjectRecord, ManagedTargetRecord, NewAuditEntry, SshKeyRecord,
     };
 
@@ -624,8 +625,8 @@ fn audit_log_ssh_keys_targets_and_projects_lifecycle() {
     // SSH key + managed target + managed project lifecycle.
     let key = SshKeyRecord {
         name: "prod-eu".into(),
-        public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest deployer:prod-eu".into(),
-        private_key_path: "/var/lib/deployer/ssh-keys/prod-eu".into(),
+        public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest deploymatic:prod-eu".into(),
+        private_key_path: "/var/lib/deploymatic/ssh-keys/prod-eu".into(),
         fingerprint: "SHA256:abc".into(),
         created_at: 1000,
         created_by: "alice@example.com".into(),
@@ -668,7 +669,7 @@ fn audit_log_ssh_keys_targets_and_projects_lifecycle() {
 #[test]
 fn schema_v4_database_gains_passkey_detail_columns() {
     let dir = std::env::temp_dir().join(format!(
-        "deployer-store-v4-{}-{}",
+        "deploymatic-store-v4-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -676,7 +677,7 @@ fn schema_v4_database_gains_passkey_detail_columns() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let path = dir.join("deployer.db");
+    let path = dir.join("deploymatic.db");
 
     // Build a current database, then turn it back into a v4 one with a passkey.
     drop(Store::open(&path).expect("create"));
@@ -712,7 +713,7 @@ fn schema_v4_database_gains_passkey_detail_columns() {
 #[test]
 fn v5_database_migrates_and_stores_secrets() {
     let dir = std::env::temp_dir().join(format!(
-        "deployer-store-v5-{}-{}",
+        "deploymatic-store-v5-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -720,7 +721,7 @@ fn v5_database_migrates_and_stores_secrets() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let path = dir.join("deployer.db");
+    let path = dir.join("deploymatic.db");
     drop(Store::open(&path).expect("create"));
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");

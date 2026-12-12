@@ -1126,17 +1126,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer"
+name = "deploymatic"
 version = "0.2.7"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "deployer-artifact",
- "deployer-config",
- "deployer-oidc",
- "deployer-policy",
- "deployer-store",
- "deployer-targets",
+ "deploymatic-artifact",
+ "deploymatic-config",
+ "deploymatic-oidc",
+ "deploymatic-policy",
+ "deploymatic-store",
+ "deploymatic-targets",
  "hex",
  "jsonwebtoken",
  "lettre",
@@ -1156,11 +1156,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer-artifact"
+name = "deploymatic-artifact"
 version = "0.2.7"
 dependencies = [
  "base64 0.22.1",
- "deployer-config",
+ "deploymatic-config",
  "oci-client",
  "regex",
  "serde_json",
@@ -1171,7 +1171,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer-config"
+name = "deploymatic-config"
 version = "0.2.7"
 dependencies = [
  "regex",
@@ -1181,11 +1181,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer-oidc"
+name = "deploymatic-oidc"
 version = "0.2.7"
 dependencies = [
- "deployer-config",
- "deployer-policy",
+ "deploymatic-config",
+ "deploymatic-policy",
  "jsonwebtoken",
  "reqwest",
  "serde",
@@ -1196,20 +1196,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer-policy"
+name = "deploymatic-policy"
 version = "0.2.7"
 dependencies = [
- "deployer-config",
+ "deploymatic-config",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "deployer-store"
+name = "deploymatic-store"
 version = "0.2.7"
 dependencies = [
- "deployer-config",
+ "deploymatic-config",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1217,15 +1217,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "deployer-targets"
+name = "deploymatic-targets"
 version = "0.2.7"
 dependencies = [
  "aws-config",
  "aws-sdk-cloudfront",
  "aws-sdk-s3",
  "axum",
- "deployer-artifact",
- "deployer-config",
+ "deploymatic-artifact",
+ "deploymatic-config",
  "flate2",
  "hex",
  "oci-client",

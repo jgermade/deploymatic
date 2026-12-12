@@ -14,10 +14,10 @@ use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use deployer_artifact::Digest;
-use deployer_config::{AdminRole, SmtpTls};
-use deployer_policy::{AdminAction, AdminDenial, authorize_admin, authorize_admin_login};
-use deployer_store::{
+use deploymatic_artifact::Digest;
+use deploymatic_config::{AdminRole, SmtpTls};
+use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin, authorize_admin_login};
+use deploymatic_store::{
     AdminUser, DenialRecord, DeployFilter, DeployRecord, NewDeploy, Status, StoreError,
 };
 use serde::{Deserialize, Serialize};
@@ -374,7 +374,7 @@ async fn setup_start<B: Backends>(
     }
 
     let owner_email = normalize_email(&body.owner_email);
-    if !deployer_config::is_valid_email(&owner_email) {
+    if !deploymatic_config::is_valid_email(&owner_email) {
         return json_error(
             StatusCode::BAD_REQUEST,
             "Enter a valid owner email address.",
@@ -1381,7 +1381,7 @@ async fn users_add<B: Backends>(
     }
 
     let email = normalize_email(&body.email);
-    if !deployer_config::is_valid_email(&email) {
+    if !deploymatic_config::is_valid_email(&email) {
         return json_error(StatusCode::BAD_REQUEST, "Enter a valid email address.");
     }
     let Some(target_role) = AdminRole::parse(&body.role) else {

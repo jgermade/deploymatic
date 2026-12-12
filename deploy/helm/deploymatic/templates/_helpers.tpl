@@ -52,7 +52,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 {{- end }}
 
-{{/* deployer.yaml: chart defaults for `server`, overridden by `config`. */}}
+{{/* deploymatic.yaml: chart defaults for `server`, overridden by `config`. */}}
 {{- define "deploymatic.config" -}}
 {{- $cfg := deepCopy (default (dict) .Values.config) }}
 {{- if not $cfg.issuers }}
@@ -61,7 +61,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if not $cfg.projects }}
 {{- fail "config.projects needs at least one project (or set existingConfigSecret)" }}
 {{- end }}
-{{- $server := dict "listen" (printf "0.0.0.0:%d" (int .Values.containerPort)) "database" "/var/lib/deployer/deployer.db" "cosign_binary" "/usr/local/bin/cosign" }}
+{{- $server := dict "listen" (printf "0.0.0.0:%d" (int .Values.containerPort)) "database" "/var/lib/deploymatic/deploymatic.db" "cosign_binary" "/usr/local/bin/cosign" }}
 {{- $_ := set $cfg "server" (mergeOverwrite $server (default (dict) $cfg.server)) }}
 {{- toYaml $cfg }}
 {{- end }}

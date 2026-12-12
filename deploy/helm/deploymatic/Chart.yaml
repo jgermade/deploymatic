@@ -1,6 +1,6 @@
 apiVersion: v2
 name: deploymatic
-description: DeployMatic (deployer), a self-hosted deploy server - OIDC-authenticated, policy-authorized deploys pinned by digest.
+description: DeployMatic, a self-hosted deploy server - OIDC-authenticated, policy-authorized deploys pinned by digest.
 type: application
 # Set from the release tag when the chart is published.
 version: 0.0.0

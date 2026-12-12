@@ -15,8 +15,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use deployer_policy::{Action, Claims, authorize};
-use deployer_store::{DeployRecord, NewDeploy};
+use deploymatic_policy::{Action, Claims, authorize};
+use deploymatic_store::{DeployRecord, NewDeploy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -299,7 +299,7 @@ async fn audit_denial<B: Backends>(
     );
     let result = app
         .with_store(move |s| {
-            s.record_denial(&deployer_store::Denial {
+            s.record_denial(&deploymatic_store::Denial {
                 at: db_time(now),
                 issuer: &issuer,
                 subject: subject.as_deref(),
@@ -381,43 +381,43 @@ async fn metrics<B: Backends>(State(app): State<Arc<App<B>>>) -> Result<Response
     use std::fmt::Write as _;
 
     let snap = app
-        .with_store(deployer_store::Store::metrics_snapshot)
+        .with_store(deploymatic_store::Store::metrics_snapshot)
         .await
         .map_err(internal)?;
     let uptime = app.started_at.elapsed().as_secs();
     let setup_mode = u8::from(app.setup_token().is_some());
 
     let mut out = String::with_capacity(512);
-    out.push_str("# HELP deployer_uptime_seconds Seconds since deployer started.\n");
-    out.push_str("# TYPE deployer_uptime_seconds gauge\n");
-    let _ = writeln!(out, "deployer_uptime_seconds {uptime}");
+    out.push_str("# HELP deploymatic_uptime_seconds Seconds since deploymatic started.\n");
+    out.push_str("# TYPE deploymatic_uptime_seconds gauge\n");
+    let _ = writeln!(out, "deploymatic_uptime_seconds {uptime}");
 
     out.push_str(
-        "# HELP deployer_setup_mode 1 when first-boot setup mode is active, 0 otherwise.\n",
+        "# HELP deploymatic_setup_mode 1 when first-boot setup mode is active, 0 otherwise.\n",
     );
-    out.push_str("# TYPE deployer_setup_mode gauge\n");
-    let _ = writeln!(out, "deployer_setup_mode {setup_mode}");
+    out.push_str("# TYPE deploymatic_setup_mode gauge\n");
+    let _ = writeln!(out, "deploymatic_setup_mode {setup_mode}");
 
-    out.push_str("# HELP deployer_deploys_total Total deploys recorded by status.\n");
-    out.push_str("# TYPE deployer_deploys_total counter\n");
+    out.push_str("# HELP deploymatic_deploys_total Total deploys recorded by status.\n");
+    out.push_str("# TYPE deploymatic_deploys_total counter\n");
     for (status, count) in snap.deploys_by_status {
         let _ = writeln!(
             out,
-            "deployer_deploys_total{{status=\"{}\"}} {count}",
+            "deploymatic_deploys_total{{status=\"{}\"}} {count}",
             status.as_str()
         );
     }
 
-    out.push_str("# HELP deployer_denials_total Total policy denials recorded.\n");
-    out.push_str("# TYPE deployer_denials_total counter\n");
-    let _ = writeln!(out, "deployer_denials_total {}", snap.denials_total);
+    out.push_str("# HELP deploymatic_denials_total Total policy denials recorded.\n");
+    out.push_str("# TYPE deploymatic_denials_total counter\n");
+    let _ = writeln!(out, "deploymatic_denials_total {}", snap.denials_total);
 
-    out.push_str("# HELP deployer_admin_users_total Configured admin panel users by role.\n");
-    out.push_str("# TYPE deployer_admin_users_total gauge\n");
+    out.push_str("# HELP deploymatic_admin_users_total Configured admin panel users by role.\n");
+    out.push_str("# TYPE deploymatic_admin_users_total gauge\n");
     for (role, count) in snap.users_by_role {
         let _ = writeln!(
             out,
-            "deployer_admin_users_total{{role=\"{}\"}} {count}",
+            "deploymatic_admin_users_total{{role=\"{}\"}} {count}",
             role.as_str()
         );
     }
@@ -450,8 +450,8 @@ struct CustomWebhookBody {
 const CUSTOM_WEBHOOK_DELIVERY_TTL_SECS: u64 = 24 * 3600;
 
 /// Handles `POST /v1/webhooks/custom/{project}/{environment}` with
-/// constant-time HMAC-SHA256 verification (`X-Deployer-Signature-256`),
-/// delivery replay protection (`X-Deployer-Delivery`), and `core/policy`
+/// constant-time HMAC-SHA256 verification (`X-Deploymatic-Signature-256`),
+/// delivery replay protection (`X-Deploymatic-Delivery`), and `core/policy`
 /// version validation.
 async fn custom_webhook_handler<B: Backends>(
     State(app): State<Arc<App<B>>>,
@@ -459,8 +459,8 @@ async fn custom_webhook_handler<B: Backends>(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    use deployer_policy::authorize_custom_webhook;
-    use deployer_store::Denial;
+    use deploymatic_policy::authorize_custom_webhook;
+    use deploymatic_store::Denial;
     use subtle::ConstantTimeEq as _;
 
     let bucket = format!("webhook:custom:{project_in}:{env_in}");
@@ -487,7 +487,7 @@ async fn custom_webhook_handler<B: Backends>(
     };
 
     let provided_sig = headers
-        .get("x-deployer-signature-256")
+        .get("x-deploymatic-signature-256")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("sha256="));
     let expected_sig = crate::notify::hmac_sha256_hex(secret.as_bytes(), &body);
@@ -503,7 +503,7 @@ async fn custom_webhook_handler<B: Backends>(
     }
 
     let Some(delivery) = headers
-        .get("x-deployer-delivery")
+        .get("x-deploymatic-delivery")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|d| !d.is_empty() && d.len() <= 128 && !d.chars().any(char::is_control))
@@ -511,7 +511,7 @@ async fn custom_webhook_handler<B: Backends>(
     else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "missing or invalid X-Deployer-Delivery header" })),
+            Json(json!({ "error": "missing or invalid X-Deploymatic-Delivery header" })),
         )
             .into_response();
     };

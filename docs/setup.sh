@@ -1,5 +1,5 @@
 #!/bin/sh
-# DeployMatic setup: install, reinstall, update or uninstall the `deployer` binary.
+# DeployMatic setup: install, reinstall, update or uninstall the `deploymatic` binary.
 #
 #   curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
 #
@@ -12,9 +12,9 @@
 # Options:
 #   --version vX.Y.Z   install that release instead of the latest
 #   --prefix DIR       install under DIR (default /usr/local; binary in DIR/bin)
-#   --service          on Linux with systemd, also set up the deployer service
+#   --service          on Linux with systemd, also set up the deploymatic service
 #   --no-service       never touch the systemd service
-#   --purge            on uninstall, also delete /etc/deployer and /var/lib/deployer
+#   --purge            on uninstall, also delete /etc/deploymatic and /var/lib/deploymatic
 #   --require-signature  refuse to install unless cosign verified the release signature
 #   -y, --yes          assume "yes" to every question
 #
@@ -25,24 +25,28 @@
 set -eu
 
 REPO="jgermade/deploymatic"
-BIN_NAME="deployer"
-SERVICE_NAME="deployer"
+BIN_NAME="deploymatic"
+SERVICE_NAME="deploymatic"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
-CONFIG_DIR="/etc/deployer"
-DATA_DIR="/var/lib/deployer"
+CONFIG_DIR="/etc/deploymatic"
+DATA_DIR="/var/lib/deploymatic"
 
-PREFIX="${DEPLOYER_PREFIX:-/usr/local}"
-VERSION="${DEPLOYER_VERSION:-}"
+PREFIX="${DEPLOYMATIC_PREFIX:-/usr/local}"
+VERSION="${DEPLOYMATIC_VERSION:-}"
 ACTION=""
 ASSUME_YES=0
 SERVICE_MODE="ask"
 PURGE=0
-REQUIRE_SIGNATURE="${DEPLOYER_REQUIRE_SIGNATURE:-0}"
+REQUIRE_SIGNATURE="${DEPLOYMATIC_REQUIRE_SIGNATURE:-0}"
 TMP_DIR=""
 
 # The last release published without a signature. Anything newer must be signed:
 # a missing signature on it is treated as tampering, not as an old release.
 LAST_UNSIGNED="0.2.4"
+# Releases up to this one ship the binary as `deployer`, with /etc/deployer,
+# /var/lib/deployer and deployer.service. Installs of them are migrated on update.
+LAST_LEGACY="0.2.7"
+LEGACY_NAME="deployer"
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 
 # ---------------------------------------------------------------------------
@@ -66,14 +70,14 @@ usage() {
 usage: setup.sh [install|reinstall|update|uninstall] [options]
 
 With no action, an interactive menu is shown (or, without a terminal,
-deployer is installed, or updated if it is already installed).
+deploymatic is installed, or updated if it is already installed).
 
 Options:
   --version vX.Y.Z   install that release instead of the latest
   --prefix DIR       install under DIR (default /usr/local; binary in DIR/bin)
-  --service          on Linux with systemd, also set up the deployer service
+  --service          on Linux with systemd, also set up the deploymatic service
   --no-service       never touch the systemd service
-  --purge            on uninstall, also delete /etc/deployer and /var/lib/deployer
+  --purge            on uninstall, also delete /etc/deploymatic and /var/lib/deploymatic
   --require-signature  refuse to install unless cosign verified the release signature
   -y, --yes          assume "yes" to every question
 EOF_USAGE
@@ -140,8 +144,13 @@ BIN_DIR="${PREFIX}/bin"
 BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 # Older releases have no --version flag, so the installed release
 # is also recorded here.
-STATE_DIR="${PREFIX}/share/deployer"
+STATE_DIR="${PREFIX}/share/deploymatic"
 VERSION_FILE="${STATE_DIR}/VERSION"
+LEGACY_BIN="${BIN_DIR}/${LEGACY_NAME}"
+LEGACY_STATE_DIR="${PREFIX}/share/${LEGACY_NAME}"
+LEGACY_UNIT="/etc/systemd/system/${LEGACY_NAME}.service"
+LEGACY_CONFIG_DIR="/etc/${LEGACY_NAME}"
+LEGACY_DATA_DIR="/var/lib/${LEGACY_NAME}"
 
 # ---------------------------------------------------------------------------
 # Environment
@@ -223,20 +232,43 @@ sha256_of() {
   else die "sha256sum or shasum is required to verify the download"; fi
 }
 
-installed_version() {
-  # Newer binaries print "deployer X.Y.Z"; older ones only have the VERSION file.
-  if [ -x "$BIN_PATH" ]; then
-    _out="$("$BIN_PATH" --version 2>/dev/null)" || _out=""
+# version_of BINARY NAME VERSION_FILE: the release a binary reports ("NAME X.Y.Z"),
+# else the recorded VERSION file (older releases have no --version flag).
+version_of() {
+  if [ -x "$1" ]; then
+    _out="$("$1" --version 2>/dev/null)" || _out=""
     case "$_out" in
-      "deployer "[0-9]*)
-        printf 'v%s' "${_out#deployer }" | tr -d '[:space:]'
+      "$2 "[0-9]*)
+        printf 'v%s' "${_out#"$2" }" | tr -d '[:space:]'
         return 0 ;;
     esac
   fi
-  if [ -f "$VERSION_FILE" ]; then
-    head -n 1 "$VERSION_FILE" | tr -d '[:space:]'
-  elif [ -x "$BIN_PATH" ]; then
+  if [ -f "$3" ]; then
+    head -n 1 "$3" | tr -d '[:space:]'
+  elif [ -x "$1" ]; then
     printf 'unknown'
+  fi
+}
+
+legacy_installed() { [ -e "$LEGACY_BIN" ] || [ -f "$LEGACY_UNIT" ]; }
+
+# The installed release; an install under the old name counts, so that `update`
+# migrates it.
+installed_version() {
+  _v="$(version_of "$BIN_PATH" "$BIN_NAME" "$VERSION_FILE")"
+  if [ -z "$_v" ] && legacy_installed; then
+    _v="$(version_of "$LEGACY_BIN" "$LEGACY_NAME" "${LEGACY_STATE_DIR}/VERSION")"
+    [ -n "$_v" ] || _v="unknown"
+  fi
+  printf '%s' "$_v"
+}
+
+# Describes the installed release for messages.
+installed_label() {
+  if [ ! -x "$BIN_PATH" ] && legacy_installed; then
+    printf '%s %s in %s (old name; update migrates it)' "$LEGACY_NAME" "$1" "$LEGACY_BIN"
+  else
+    printf '%s %s in %s' "$BIN_NAME" "$1" "$BIN_PATH"
   fi
 }
 
@@ -323,9 +355,12 @@ verify_signature() {
 
 install_binary() {
   resolve_version
+  if ! version_gt "$VERSION" "$LAST_LEGACY"; then
+    die "${VERSION} predates the rename to '${BIN_NAME}'; install it with that release's script: curl -fsSL https://raw.githubusercontent.com/${REPO}/${VERSION}/docs/setup.sh | sh"
+  fi
   _archive="${BIN_NAME}-${VERSION}-${TARGET}.tar.gz"
   _base="https://github.com/${REPO}/releases/download/${VERSION}"
-  TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deployer-setup)"
+  TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
 
   step "Downloading ${_archive}"
   download "${_base}/${_archive}" "${TMP_DIR}/${_archive}" \
@@ -357,12 +392,103 @@ install_binary() {
   as_root mv -f "${BIN_PATH}.new" "$BIN_PATH"
   as_root cp "${TMP_DIR}/VERSION" "$VERSION_FILE"
   as_root chmod 0644 "$VERSION_FILE"
-  ok "deployer ${VERSION} installed in ${BIN_PATH}"
+  ok "deploymatic ${VERSION} installed in ${BIN_PATH}"
+  migrate_legacy
 
   case ":${PATH}:" in
     *":${BIN_DIR}:"*) ;;
     *) warn "${BIN_DIR} is not in your PATH" ;;
   esac
+}
+
+# Moves an install made under the old name (`deployer`, up to v0.2.7) to the new
+# one, after the new binary is in place: service, system user, configuration and data.
+MIGRATED_UNIT=0
+MIGRATED_RUNNING=0
+SERVICE_STARTED=0
+migrate_legacy() {
+  legacy_installed \
+    || { [ -d "$LEGACY_CONFIG_DIR" ] && [ ! -L "$LEGACY_CONFIG_DIR" ]; } \
+    || { [ -d "$LEGACY_DATA_DIR" ] && [ ! -L "$LEGACY_DATA_DIR" ]; } \
+    || return 0
+  step "Migrating the '${LEGACY_NAME}' install to '${BIN_NAME}'"
+  setup_privileges /etc
+
+  if [ -f "$LEGACY_UNIT" ]; then
+    MIGRATED_UNIT=1
+    if has_systemd; then
+      systemctl is-active --quiet "$LEGACY_NAME" 2>/dev/null && MIGRATED_RUNNING=1
+      as_root systemctl disable --now "$LEGACY_NAME" >/dev/null 2>&1 || true
+    fi
+    as_root rm -f "$LEGACY_UNIT"
+    if has_systemd; then as_root systemctl daemon-reload || true; fi
+    ok "removed ${LEGACY_NAME}.service"
+  fi
+
+  if id "$LEGACY_NAME" >/dev/null 2>&1 && ! id "$SERVICE_NAME" >/dev/null 2>&1; then
+    # Same UID and GID, so the files keep their owner.
+    as_root usermod -l "$SERVICE_NAME" -d "$DATA_DIR" "$LEGACY_NAME" \
+      || die "could not rename the '${LEGACY_NAME}' user"
+    if getent group "$LEGACY_NAME" >/dev/null 2>&1; then
+      as_root groupmod -n "$SERVICE_NAME" "$LEGACY_NAME" || warn "could not rename the '${LEGACY_NAME}' group"
+    fi
+    ok "renamed the system user '${LEGACY_NAME}' to '${SERVICE_NAME}'"
+  fi
+
+  if [ -d "$LEGACY_CONFIG_DIR" ] && [ ! -L "$LEGACY_CONFIG_DIR" ]; then
+    if [ -e "$CONFIG_DIR" ]; then
+      warn "${CONFIG_DIR} already exists; ${LEGACY_CONFIG_DIR} was left as it is"
+    else
+      as_root mv "$LEGACY_CONFIG_DIR" "$CONFIG_DIR"
+      if [ -f "${CONFIG_DIR}/${LEGACY_NAME}.yaml" ]; then
+        as_root mv "${CONFIG_DIR}/${LEGACY_NAME}.yaml" "${CONFIG_DIR}/${BIN_NAME}.yaml"
+      fi
+      # Point the configuration at the new directories; the originals are kept as *.pre-rename.
+      if [ -f "${CONFIG_DIR}/${BIN_NAME}.yaml" ]; then
+        as_root sed -i.pre-rename \
+          -e "s#${LEGACY_DATA_DIR}/#${DATA_DIR}/#g" -e "s#${LEGACY_DATA_DIR}\$#${DATA_DIR}#" \
+          -e "s#${LEGACY_CONFIG_DIR}/#${CONFIG_DIR}/#g" \
+          "${CONFIG_DIR}/${BIN_NAME}.yaml"
+      fi
+      if [ -f "${CONFIG_DIR}/env" ]; then
+        as_root sed -i.pre-rename -e 's/^DEPLOYER_UPDATE_CHECK=/DEPLOYMATIC_UPDATE_CHECK=/' "${CONFIG_DIR}/env"
+      fi
+      ok "moved ${LEGACY_CONFIG_DIR} to ${CONFIG_DIR} (originals kept as *.pre-rename)"
+    fi
+  fi
+
+  if [ -d "$LEGACY_DATA_DIR" ] && [ ! -L "$LEGACY_DATA_DIR" ]; then
+    if [ -e "$DATA_DIR" ]; then
+      warn "${DATA_DIR} already exists; ${LEGACY_DATA_DIR} was left as it is"
+    else
+      as_root mv "$LEGACY_DATA_DIR" "$DATA_DIR"
+      # The database records absolute paths (generated SSH keys) under the old directory.
+      as_root ln -s "$DATA_DIR" "$LEGACY_DATA_DIR"
+      ok "moved ${LEGACY_DATA_DIR} to ${DATA_DIR} (the old path is a link to it)"
+    fi
+  fi
+
+  if [ -e "$LEGACY_BIN" ] || [ -d "$LEGACY_STATE_DIR" ]; then
+    setup_privileges "$PREFIX"
+    as_root rm -f "$LEGACY_BIN"
+    as_root rm -rf "$LEGACY_STATE_DIR"
+    ok "removed ${LEGACY_BIN}"
+  fi
+
+  warn "renamed for scripts and integrations: DEPLOYER_* variables are now DEPLOYMATIC_*, the X-Deployer-* webhook headers are now X-Deploymatic-*, and the deployer_* metrics are now deploymatic_*"
+}
+
+# Recreates the service a migration removed, and starts it if it was running.
+finish_migration() {
+  [ "$MIGRATED_UNIT" -eq 1 ] || return 0
+  SERVICE_MODE="yes"
+  setup_service
+  if [ "$MIGRATED_RUNNING" -eq 1 ] && has_systemd; then
+    step "Starting ${SERVICE_NAME}.service"
+    as_root systemctl start "$SERVICE_NAME" || warn "start failed; check: journalctl -u ${SERVICE_NAME}"
+    SERVICE_STARTED=1
+    ok "${SERVICE_NAME}.service started"
+  fi
 }
 
 setup_service() {
@@ -378,7 +504,7 @@ setup_service() {
 
   setup_privileges /etc
   _raw="https://raw.githubusercontent.com/${REPO}/${VERSION}"
-  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deployer-setup)"
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
 
   step "Setting up the systemd service"
   if ! id "$SERVICE_NAME" >/dev/null 2>&1; then
@@ -392,19 +518,19 @@ setup_service() {
   as_root chown "${SERVICE_NAME}:${SERVICE_NAME}" "$DATA_DIR"
   as_root chmod 0700 "$DATA_DIR"
 
-  if [ ! -f "${CONFIG_DIR}/deployer.yaml" ]; then
-    download "${_raw}/examples/deployer.yaml" "${TMP_DIR}/deployer.yaml" \
+  if [ ! -f "${CONFIG_DIR}/deploymatic.yaml" ]; then
+    download "${_raw}/examples/deploymatic.yaml" "${TMP_DIR}/deploymatic.yaml" \
       || die "could not download the example configuration"
-    as_root cp "${TMP_DIR}/deployer.yaml" "${CONFIG_DIR}/deployer.yaml"
-    as_root chmod 0644 "${CONFIG_DIR}/deployer.yaml"
-    ok "example configuration written to ${CONFIG_DIR}/deployer.yaml"
+    as_root cp "${TMP_DIR}/deploymatic.yaml" "${CONFIG_DIR}/deploymatic.yaml"
+    as_root chmod 0644 "${CONFIG_DIR}/deploymatic.yaml"
+    ok "example configuration written to ${CONFIG_DIR}/deploymatic.yaml"
   else
-    info "${C_DIM}Keeping the existing ${CONFIG_DIR}/deployer.yaml${C_RESET}"
+    info "${C_DIM}Keeping the existing ${CONFIG_DIR}/deploymatic.yaml${C_RESET}"
   fi
 
-  download "${_raw}/deploy/deployer.service" "${TMP_DIR}/deployer.service" \
+  download "${_raw}/deploy/deploymatic.service" "${TMP_DIR}/deploymatic.service" \
     || die "could not download the systemd unit"
-  as_root cp "${TMP_DIR}/deployer.service" "$UNIT_PATH"
+  as_root cp "${TMP_DIR}/deploymatic.service" "$UNIT_PATH"
   as_root chmod 0644 "$UNIT_PATH"
   as_root systemctl daemon-reload
   as_root systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || warn "could not enable ${SERVICE_NAME}.service"
@@ -412,6 +538,7 @@ setup_service() {
 }
 
 restart_service_if_running() {
+  [ "$SERVICE_STARTED" -eq 1 ] && return 0
   if service_active; then
     setup_privileges /etc
     step "Restarting ${SERVICE_NAME}.service"
@@ -427,14 +554,14 @@ next_steps() {
     if service_active; then
       info "  Logs:     journalctl -u ${SERVICE_NAME} -f"
     else
-      info "  1. Edit ${CONFIG_DIR}/deployer.yaml (issuers, projects, environments)."
-      info "  2. Check it:  ${BIN_NAME} check-config ${CONFIG_DIR}/deployer.yaml"
+      info "  1. Edit ${CONFIG_DIR}/deploymatic.yaml (issuers, projects, environments)."
+      info "  2. Check it:  ${BIN_NAME} check-config ${CONFIG_DIR}/deploymatic.yaml"
       info "  3. Start it:  sudo systemctl start ${SERVICE_NAME}"
     fi
   else
-    info "  1. Start from the example: https://github.com/${REPO}/blob/main/examples/deployer.yaml"
-    info "  2. Check it:  ${BIN_NAME} check-config deployer.yaml"
-    info "  3. Serve it:  ${BIN_NAME} serve deployer.yaml"
+    info "  1. Start from the example: https://github.com/${REPO}/blob/main/examples/deploymatic.yaml"
+    info "  2. Check it:  ${BIN_NAME} check-config deploymatic.yaml"
+    info "  3. Serve it:  ${BIN_NAME} serve deploymatic.yaml"
   fi
   info "  Put it behind a TLS-terminating reverse proxy, then open the admin panel to finish setup."
 }
@@ -445,11 +572,12 @@ next_steps() {
 do_install() {
   _current="$(installed_version)"
   if [ -n "$_current" ] && [ "${1:-}" != "force" ]; then
-    info "deployer ${_current} is already installed in ${BIN_PATH}."
+    info "Installed: $(installed_label "$_current")."
     info "Use 'update' to move to the latest release or 'reinstall' to install again."
     return 0
   fi
   install_binary
+  finish_migration
   setup_service
   restart_service_if_running
   next_steps
@@ -458,27 +586,28 @@ do_install() {
 do_update() {
   _current="$(installed_version)"
   if [ -z "$_current" ]; then
-    info "deployer is not installed in ${BIN_PATH}; installing it."
+    info "deploymatic is not installed in ${BIN_PATH}; installing it."
     do_install
     return
   fi
   resolve_version
-  if [ "$_current" = "$VERSION" ]; then
-    ok "deployer ${_current} is already the latest release"
+  if [ "$_current" = "$VERSION" ] && ! legacy_installed; then
+    ok "deploymatic ${_current} is already the latest release"
     return 0
   fi
-  info "Updating deployer ${_current} -> ${VERSION}"
+  info "Updating $(installed_label "$_current") -> ${VERSION}"
   install_binary
+  finish_migration
   restart_service_if_running
 }
 
 do_uninstall() {
   _current="$(installed_version)"
   if [ -z "$_current" ] && ! service_installed; then
-    info "deployer is not installed in ${BIN_PATH}; nothing to do."
+    info "deploymatic is not installed in ${BIN_PATH}; nothing to do."
     return 0
   fi
-  ask "Uninstall deployer ${_current:+${_current} }from ${BIN_PATH}?" n || { info "Aborted."; return 0; }
+  ask "Uninstall deploymatic ${_current:+${_current} }from ${BIN_PATH}?" n || { info "Aborted."; return 0; }
 
   if service_installed; then
     setup_privileges /etc
@@ -491,28 +620,42 @@ do_uninstall() {
     ok "service removed"
   fi
 
+  if [ -f "$LEGACY_UNIT" ]; then
+    setup_privileges /etc
+    if has_systemd; then
+      as_root systemctl disable --now "$LEGACY_NAME" >/dev/null 2>&1 || true
+    fi
+    as_root rm -f "$LEGACY_UNIT"
+    if has_systemd; then as_root systemctl daemon-reload || true; fi
+    ok "${LEGACY_NAME}.service removed"
+  fi
+
   setup_privileges "$PREFIX"
   step "Removing ${BIN_PATH}"
-  as_root rm -f "$BIN_PATH" "$VERSION_FILE"
+  as_root rm -f "$BIN_PATH" "$VERSION_FILE" "$LEGACY_BIN"
   as_root rmdir "$STATE_DIR" 2>/dev/null || true
+  as_root rm -rf "$LEGACY_STATE_DIR"
   ok "binary removed"
 
   _have_data=0
   [ -d "$CONFIG_DIR" ] && _have_data=1
   [ -d "$DATA_DIR" ] && _have_data=1
+  { [ -e "$LEGACY_CONFIG_DIR" ] || [ -e "$LEGACY_DATA_DIR" ]; } && _have_data=1
   if [ "$_have_data" -eq 1 ]; then
     if [ "$PURGE" -eq 1 ] || { [ "$ASSUME_YES" -eq 0 ] && ask "Also delete ${CONFIG_DIR} and ${DATA_DIR} (configuration, database, audit log)?" n; }; then
       setup_privileges /etc
-      as_root rm -rf "$CONFIG_DIR" "$DATA_DIR"
+      as_root rm -rf "$CONFIG_DIR" "$DATA_DIR" "$LEGACY_CONFIG_DIR" "$LEGACY_DATA_DIR"
       ok "configuration and data deleted"
     else
       info "${C_DIM}Kept ${CONFIG_DIR} and ${DATA_DIR}; pass --purge to delete them.${C_RESET}"
     fi
   fi
-  if id "$SERVICE_NAME" >/dev/null 2>&1 && [ "$PURGE" -eq 1 ]; then
-    as_root userdel "$SERVICE_NAME" >/dev/null 2>&1 || true
+  if [ "$PURGE" -eq 1 ]; then
+    for _user in "$SERVICE_NAME" "$LEGACY_NAME"; do
+      if id "$_user" >/dev/null 2>&1; then as_root userdel "$_user" >/dev/null 2>&1 || true; fi
+    done
   fi
-  ok "deployer uninstalled"
+  ok "deploymatic uninstalled"
 }
 
 menu() {
@@ -520,9 +663,9 @@ menu() {
   info ""
   info "${C_BOLD}DeployMatic setup${C_RESET}"
   if [ -n "$_current" ]; then
-    info "Installed: deployer ${_current} in ${BIN_PATH}"
+    info "Installed: $(installed_label "$_current")"
   else
-    info "deployer is not installed (target: ${BIN_PATH})"
+    info "deploymatic is not installed (target: ${BIN_PATH})"
   fi
   info ""
   info "  1) Install"

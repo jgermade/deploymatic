@@ -4,7 +4,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deployer_artifact::{ArtifactError, CosignIdentity, CosignVerifier, Digest, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, CosignVerifier, Digest, SignatureVerifier,
+};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -20,7 +22,7 @@ fn identity() -> CosignIdentity {
 /// to itself, prints to stderr and exits with `exit_code` after `sleep_secs`.
 fn fake_cosign(name: &str, exit_code: i32, sleep_secs: u32) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "deployer-cosign-test-{}-{name}",
+        "deploymatic-cosign-test-{}-{name}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -137,8 +139,8 @@ async fn private_registry_passes_ephemeral_docker_config_and_cleans_up() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
 
-    use deployer_artifact::RegistryCredentials;
-    use deployer_config::RegistryAuthConfig;
+    use deploymatic_artifact::RegistryCredentials;
+    use deploymatic_config::RegistryAuthConfig;
 
     let _guard = SCRIPT_LOCK.lock().await;
 
@@ -162,8 +164,10 @@ async fn private_registry_passes_ephemeral_docker_config_and_cleans_up() {
     assert!(!debug.contains("s3cr3t-token"), "{debug}");
 
     // Fake cosign that copies $DOCKER_CONFIG/config.json and prints $DOCKER_CONFIG path.
-    let dir =
-        std::env::temp_dir().join(format!("deployer-cosign-auth-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "deploymatic-cosign-auth-test-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let binary = dir.join("cosign");

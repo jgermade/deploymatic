@@ -1,7 +1,7 @@
 // Minimal YAML syntax highlighter for read-only display.
 //
 // Returns lines of tokens `{ c, t }` (CSS class, text) so templates render them as
-// text nodes: no HTML is built from the input. It covers what deployer configs use:
+// text nodes: no HTML is built from the input. It covers what deploymatic configs use:
 // comments, keys, list markers, quoted and plain scalars, numbers, booleans, null,
 // and flow collections. Anything it does not recognise stays a plain value.
 

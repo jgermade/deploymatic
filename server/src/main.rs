@@ -1,18 +1,21 @@
-//! deployer: OIDC-authenticated, cosign-verifying deploy server.
+//! deploymatic: OIDC-authenticated, cosign-verifying deploy server.
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deployer::{App, Backends, HttpNotifier, OptionalGitHubReporter, OptionalSmtpMailer, router};
-use deployer_artifact::{CosignVerifier, OciResolver};
-use deployer_config::{Config, Target};
-use deployer_oidc::HttpFetcher;
-use deployer_store::Store;
-use deployer_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
+use deploymatic::{
+    App, Backends, HttpNotifier, OptionalGitHubReporter, OptionalSmtpMailer, router,
+};
+use deploymatic_artifact::{CosignVerifier, OciResolver};
+use deploymatic_config::{Config, Target};
+use deploymatic_oidc::HttpFetcher;
+use deploymatic_store::Store;
+use deploymatic_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
 
-const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>\n       deployer --version";
+const USAGE: &str =
+    "usage: deploymatic <check-config|serve> <config.yaml>\n       deploymatic --version";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Production;
@@ -38,7 +41,7 @@ fn main() -> ExitCode {
         ["check-config", path] => check_config(Path::new(path)),
         ["serve", path] => serve(Path::new(path)),
         ["--version" | "-V"] => {
-            println!("deployer {}", deployer::version::VERSION);
+            println!("deploymatic {}", deploymatic::version::VERSION);
             ExitCode::SUCCESS
         }
         ["--help" | "-h"] => {
@@ -99,7 +102,7 @@ async fn run(path: &Path) -> Result<(), String> {
     let store = Store::open(&config.server.database)
         .map_err(|e| format!("{}: {e}", config.server.database.display()))?;
     let interrupted = store
-        .fail_interrupted(i64::try_from(deployer::now()).unwrap_or(i64::MAX))
+        .fail_interrupted(i64::try_from(deploymatic::now()).unwrap_or(i64::MAX))
         .map_err(|e| e.to_string())?;
     if interrupted > 0 {
         tracing::warn!(
@@ -108,7 +111,8 @@ async fn run(path: &Path) -> Result<(), String> {
         );
     }
 
-    let registry_creds = deployer_artifact::RegistryCredentials::from_config(&config.registries)?;
+    let registry_creds =
+        deploymatic_artifact::RegistryCredentials::from_config(&config.registries)?;
     if !registry_creds.is_empty() {
         tracing::info!(
             count = registry_creds.len(),
@@ -202,12 +206,12 @@ async fn run(path: &Path) -> Result<(), String> {
     app.load_ui_notifications().await;
     let setup_token = app.setup_token();
     let app = Arc::new(app);
-    deployer::version::spawn_update_checker(Arc::clone(&app));
+    deploymatic::version::spawn_update_checker(Arc::clone(&app));
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("cannot listen on {listen}: {e}"))?;
-    tracing::info!(%listen, "deployer listening");
+    tracing::info!(%listen, "deploymatic listening");
     if let (Some(token), Some(public_url)) = (setup_token, admin_public_url) {
         eprintln!(
             "\n============================================================\n\

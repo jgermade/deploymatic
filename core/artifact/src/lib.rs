@@ -1,4 +1,4 @@
-//! Artifact handling for deployer: resolve a version tag to an immutable digest
+//! Artifact handling for deploymatic: resolve a version tag to an immutable digest
 //! once, then verify the cosign signature *of that digest*. Everything after
 //! resolution works with the digest only.
 
@@ -10,14 +10,14 @@ use std::future::Future;
 use std::sync::LazyLock;
 
 use base64::Engine as _;
-use deployer_config::RegistryAuthConfig;
+use deploymatic_config::RegistryAuthConfig;
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use regex::Regex;
 use serde_json::json;
 
 pub use cosign::CosignVerifier;
-pub use deployer_config::CosignIdentity;
+pub use deploymatic_config::CosignIdentity;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArtifactError {

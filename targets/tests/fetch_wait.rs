@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
-use deployer_targets::fetch::fetch_archive;
-use deployer_targets::{FetchSource, TriggerContext};
+use deploymatic_targets::fetch::fetch_archive;
+use deploymatic_targets::{FetchSource, TriggerContext};
 
 const PATH: &str = "/acme/site/releases/download/v1.0.0/site.zip";
 

@@ -13,8 +13,8 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# deployer.yaml, written to a ConfigMap. Required: `issuers` and at least one entry
-# in `projects` (see https://github.com/jgermade/deploymatic/blob/main/examples/deployer.yaml).
+# deploymatic.yaml, written to a ConfigMap. Required: `issuers` and at least one entry
+# in `projects` (see https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml).
 # The chart fills in `server` (listen address, database on the volume, cosign
 # binary in the image); keys you set under `server` win.
 # Keep secrets out of it: reference environment variables (`*_env` keys) and provide
@@ -31,8 +31,8 @@ config: {}
 #      ...
 
 # Use an existing Secret holding the whole configuration under the key
-# `deployer.yaml` instead of `config`. It must listen on 0.0.0.0:<containerPort> and
-# keep its database under /var/lib/deployer.
+# `deploymatic.yaml` instead of `config`. It must listen on 0.0.0.0:<containerPort> and
+# keep its database under /var/lib/deploymatic.
 existingConfigSecret: ""
 
 # Port the server listens on inside the pod (`server.listen` is 0.0.0.0:<this>).
@@ -44,7 +44,7 @@ updateCheck: true
 
 # Extra environment variables, e.g. secrets referenced by `*_env` config keys.
 env: []
-#  - name: DEPLOYER_SMTP_PASSWORD
+#  - name: DEPLOYMATIC_SMTP_PASSWORD
 #    valueFrom:
 #      secretKeyRef: {name: deploymatic-secrets, key: smtp-password}
 envFrom: []

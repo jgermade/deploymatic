@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::{HeaderValue, StatusCode, header::LOCATION};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use deployer::version::{Version, fetch_latest, http_client};
+use deploymatic::version::{Version, fetch_latest, http_client};
 
 async fn serve(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

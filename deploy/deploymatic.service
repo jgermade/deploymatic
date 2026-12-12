@@ -1,20 +1,20 @@
 [Unit]
-Description=deployer — OIDC-authenticated, cosign-verifying deploy server
+Description=DeployMatic — OIDC-authenticated, cosign-verifying deploy server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=deployer
-Group=deployer
-WorkingDirectory=/var/lib/deployer
-StateDirectory=deployer
+User=deploymatic
+Group=deploymatic
+WorkingDirectory=/var/lib/deploymatic
+StateDirectory=deploymatic
 StateDirectoryMode=0700
-ConfigurationDirectory=deployer
-EnvironmentFile=-/etc/deployer/env
+ConfigurationDirectory=deploymatic
+EnvironmentFile=-/etc/deploymatic/env
 
-ExecStartPre=/usr/local/bin/deployer check-config /etc/deployer/deployer.yaml
-ExecStart=/usr/local/bin/deployer serve /etc/deployer/deployer.yaml
+ExecStartPre=/usr/local/bin/deploymatic check-config /etc/deploymatic/deploymatic.yaml
+ExecStart=/usr/local/bin/deploymatic serve /etc/deploymatic/deploymatic.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 
 Restart=on-failure
@@ -26,7 +26,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/deployer
+ReadWritePaths=/var/lib/deploymatic
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

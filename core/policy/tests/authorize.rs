@@ -1,7 +1,7 @@
 //! Policy decisions, with one test per rejection case.
 
-use deployer_config::Config;
-use deployer_policy::{Action, CLOCK_SKEW_SECS, Claims, Denial, authorize};
+use deploymatic_config::Config;
+use deploymatic_policy::{Action, CLOCK_SKEW_SECS, Claims, Denial, authorize};
 use serde_json::json;
 
 const GITHUB: &str = "https://token.actions.githubusercontent.com";
@@ -14,7 +14,7 @@ const NOW: u64 = 1_800_000_000;
 const CONFIG: &str = r#"
 server:
   listen: 127.0.0.1:8080
-  database: /tmp/deployer.db
+  database: /tmp/deploymatic.db
   cosign_binary: /usr/local/bin/cosign
 issuers:
   github:
@@ -91,7 +91,7 @@ fn without(mut token: serde_json::Value, key: &str) -> Claims {
 
 const DEPLOY: Action<'static> = Action::Deploy { version: "v1.2.3" };
 
-fn deploy(claims: &Claims) -> Result<deployer_policy::Grant, Denial> {
+fn deploy(claims: &Claims) -> Result<deploymatic_policy::Grant, Denial> {
     authorize(&config(), claims, "app", "production", DEPLOY, NOW)
 }
 
@@ -372,8 +372,8 @@ fn config_with_admin() -> Config {
 
 #[test]
 fn admin_login_rejects_when_disabled_or_unknown() {
-    use deployer_config::AdminRole;
-    use deployer_policy::{AdminDenial, authorize_admin_login};
+    use deploymatic_config::AdminRole;
+    use deploymatic_policy::{AdminDenial, authorize_admin_login};
 
     assert_eq!(
         authorize_admin_login(&config(), "ops@example.com", Some(AdminRole::Owner)),
@@ -399,8 +399,8 @@ fn admin_login_rejects_when_disabled_or_unknown() {
 
 #[test]
 fn admin_action_checks_session_expiry_roles_and_target() {
-    use deployer_config::AdminRole;
-    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+    use deploymatic_config::AdminRole;
+    use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin};
 
     let cfg = config_with_admin();
     let expires = NOW + 600;
@@ -630,7 +630,7 @@ fn admin_action_checks_session_expiry_roles_and_target() {
 
 #[test]
 fn github_deployment_policy_checks_all_grant_and_rejection_cases() {
-    use deployer_policy::{
+    use deploymatic_policy::{
         GitHubDeploymentDenial, GitHubDeploymentEvent, authorize_github_deployment,
     };
 
@@ -739,8 +739,8 @@ fn github_deployment_policy_checks_all_grant_and_rejection_cases() {
 
 #[test]
 fn admin_trigger_deploy_checks_role_target_and_version_pattern() {
-    use deployer_config::AdminRole;
-    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+    use deploymatic_config::AdminRole;
+    use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin};
 
     let cfg = config_with_admin();
     let expires = NOW + 600;
@@ -838,7 +838,7 @@ fn admin_trigger_deploy_checks_role_target_and_version_pattern() {
 
 #[test]
 fn github_ref_event_policy_matches_environments_and_checks_rules() {
-    use deployer_policy::{GitHubDeploymentDenial, authorize_github_ref_event};
+    use deploymatic_policy::{GitHubDeploymentDenial, authorize_github_ref_event};
 
     assert_eq!(
         authorize_github_ref_event(&config(), "owner/app", "v1.2.3", "octocat"),
@@ -891,7 +891,7 @@ fn github_ref_event_policy_matches_environments_and_checks_rules() {
 
 #[test]
 fn custom_webhook_policy_checks_project_env_and_version() {
-    use deployer_policy::{CustomWebhookDenial, authorize_custom_webhook};
+    use deploymatic_policy::{CustomWebhookDenial, authorize_custom_webhook};
 
     let cfg = config();
     let (project, env) =
@@ -915,8 +915,8 @@ fn custom_webhook_policy_checks_project_env_and_version() {
 
 #[test]
 fn admin_trigger_deploy_follows_the_projects_manual_dispatch_role() {
-    use deployer_config::AdminRole;
-    use deployer_policy::{AdminAction, AdminDenial, authorize_admin};
+    use deploymatic_config::AdminRole;
+    use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin};
 
     let expires = NOW + 600;
     let dispatch = |cfg: &Config, role: AdminRole| {
@@ -1000,7 +1000,7 @@ fn admin_trigger_deploy_follows_the_projects_manual_dispatch_role() {
 
 #[test]
 fn sub_pattern_star_matches_within_one_segment() {
-    use deployer_policy::sub_matches;
+    use deploymatic_policy::sub_matches;
     let tag = "project_path:owner/app:ref_type:tag:ref:v*";
     assert!(sub_matches(
         tag,

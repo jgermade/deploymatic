@@ -4,7 +4,7 @@
 //! mode (`/setup`), guarded by a one-time setup token printed in the terminal.
 //! Once an owner and SMTP relay are verified via email OTP, normal login
 //! supports email OTP and WebAuthn passkeys with three roles (`owner`, `admin`,
-//! `member`). Every authorization decision goes through `deployer-policy`.
+//! `member`). Every authorization decision goes through `deploymatic-policy`.
 
 mod api;
 mod config_api;
@@ -25,12 +25,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use deployer_artifact::Digest;
-use deployer_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
-use deployer_policy::{
+use deploymatic_artifact::Digest;
+use deploymatic_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
+use deploymatic_policy::{
     AdminAction, AdminDenial, authorize_admin, authorize_admin_login, normalize_email,
 };
-use deployer_store::{AdminSession, DeployFilter, NewDeploy, Status, StoreError};
+use deploymatic_store::{AdminSession, DeployFilter, NewDeploy, Status, StoreError};
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,7 +49,7 @@ use crate::mailer::{Mailer, SmtpSettings};
 use crate::pipeline::{self, Accepted};
 use crate::{App, Backends, db_time, now};
 
-const SESSION_COOKIE_NAME: &str = "deployer_session";
+const SESSION_COOKIE_NAME: &str = "deploymatic_session";
 const OTP_TTL_SECS: u64 = 600;
 const MAX_OTP_ATTEMPTS: i64 = 5;
 const CHALLENGE_TTL_SECS: u64 = 300;
@@ -1823,7 +1823,7 @@ async fn users_get<B: Backends>(
     };
 
     let users = match app
-        .with_store(deployer_store::Store::list_admin_users)
+        .with_store(deploymatic_store::Store::list_admin_users)
         .await
     {
         Ok(list) => list,

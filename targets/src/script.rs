@@ -1,6 +1,6 @@
 //! `script`: run a fixed local program. Its argv is the configured command
 //! followed by `<image@digest> <version>`; the job is also described in
-//! `DEPLOYER_*` environment variables.
+//! `DEPLOYMATIC_*` environment variables.
 
 use std::path::Path;
 use std::time::Duration;
