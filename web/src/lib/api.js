@@ -13,6 +13,8 @@ export const store = $reactive({
     smtp_tls: "starttls",
   },
   user: null,
+  // Running version and update-check result, from /api/admin/state.
+  version: null,
   path: routePath(window.location.pathname),
   toasts: [],
   // Pending confirmation shown by the app-level confirm dialog (see confirmAction).
@@ -185,6 +187,7 @@ export async function refreshState() {
       store.setupDefaults = data.setup_defaults;
     }
     store.user = data.user || null;
+    store.version = data.version || null;
 
     if (store.setupMode) {
       if (store.path !== "/setup") navigate("/setup/", true);

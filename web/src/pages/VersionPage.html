@@ -1,0 +1,80 @@
+<script :setup>
+  const [{ store, notify }, { fmtTime }] = await $importAll(["../lib/api.js", "../lib/format.js"]);
+
+  const SETUP_UPDATE = "curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update";
+
+  $: info = store.version || { current: "", latest: null, update_available: false, check_enabled: true };
+  $: isOwner = store.user && store.user.role === "owner";
+
+  const copyUpdate = async () => {
+    try {
+      await navigator.clipboard.writeText(SETUP_UPDATE);
+      notify("ok", "Copied the update command to the clipboard.");
+    } catch (e) {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+</script>
+
+<section class="view-enter" aria-label="Version">
+  <div class="section-intro">
+    <p class="lede">
+      The DeployMatic release this server runs, and whether a newer one has been published.
+    </p>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h3>DeployMatic {{ info.current ? `v${info.current}` : "" }}</h3>
+      <span :if="info.update_available" class="badge warn">Update available</span>
+      <span :elseif="info.latest" class="badge ok">Up to date</span>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-item">
+        <div class="meta-label">Running</div>
+        <div class="meta-val">v{{ info.current }}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Latest release</div>
+        <div class="meta-val">
+          <a :if="info.latest && info.release_url" :href="info.release_url" target="_blank" rel="noopener noreferrer">v{{ info.latest }}</a>
+          <span :elseif="!info.check_enabled">Check disabled</span>
+          <span :else>Not checked yet</span>
+        </div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Last checked</div>
+        <div class="meta-val">{{ info.checked_at ? fmtTime(info.checked_at) : "—" }}</div>
+      </div>
+    </div>
+
+    <p :if="!info.check_enabled" class="muted version-note">
+      The update check is off (<code>DEPLOYER_UPDATE_CHECK=off</code>). Remove the variable to check
+      GitHub for new releases every 12 hours.
+    </p>
+    <p :elseif="info.check_enabled" class="muted version-note">
+      Checked every 12 hours against the public GitHub release page. Nothing is downloaded or
+      installed automatically.
+    </p>
+  </div>
+
+  <div :if="isOwner" class="card">
+    <h3>How to update</h3>
+    <p class="muted version-note">
+      Installed with the setup script or as a release binary: run this on the server. It verifies the
+      archive against the release checksums, replaces <code>/usr/local/bin/deployer</code> and restarts
+      the <code>deployer</code> service if it is running.
+    </p>
+    <pre class="code-block version-command" tabindex="0" aria-label="Update command"><code>{{ SETUP_UPDATE }}</code></pre>
+    <div class="version-actions">
+      <button class="btn secondary sm" type="button" @click="copyUpdate">Copy command</button>
+      <a :if="info.release_url" class="btn ghost sm" :href="info.release_url" target="_blank" rel="noopener noreferrer">Release notes</a>
+    </div>
+    <p class="muted version-note">
+      Running in a container: rebuild or pull the image for the new release and replace the
+      container. Do not let DeployMatic deploy its own release: the deploy would stop the process
+      running it.
+    </p>
+  </div>
+</section>

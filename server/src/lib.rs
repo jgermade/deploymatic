@@ -11,6 +11,7 @@ mod notify;
 mod pipeline;
 mod ratelimit;
 mod runtime_overlay;
+pub mod version;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -69,6 +70,7 @@ pub struct App<B: Backends> {
     pub(crate) started_at: Instant,
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
     config_source: RwLock<Option<ConfigSource>>,
+    update_status: RwLock<version::UpdateStatus>,
 }
 
 /// Where the YAML configuration was loaded from, and each project's YAML text as
@@ -125,7 +127,29 @@ impl<B: Backends> App<B> {
             started_at: Instant::now(),
             locks: std::sync::Mutex::new(HashMap::new()),
             config_source: RwLock::new(None),
+            update_status: RwLock::new(version::UpdateStatus {
+                check_enabled: version::check_enabled_from_env(),
+                ..version::UpdateStatus::default()
+            }),
         })
+    }
+
+    /// Running version and, once checked, the latest published release.
+    pub fn version_info(&self) -> version::VersionInfo {
+        self.update_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .info()
+    }
+
+    /// Records the latest published release found by the update check.
+    pub fn set_latest_release(&self, latest: version::Version, checked_at: u64) {
+        let mut status = self
+            .update_status
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        status.latest = Some(latest);
+        status.checked_at = Some(checked_at);
     }
 
     /// Returns a snapshot of the currently active configuration (YAML + UI overlay).

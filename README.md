@@ -87,6 +87,11 @@ checked against the release's `SHA256SUMS.txt`. Pass the action to skip the menu
 `… | sh -s -- update`; see `sh setup.sh --help` for `--version`, `--prefix`,
 `--service` (systemd unit, user and `/etc/deployer`), `--purge` and `--yes`.
 
+`deployer --version` prints the running version. The admin panel shows it too, and
+checks the latest GitHub release every 12 hours (only the public `releases/latest`
+redirect; nothing is downloaded). Owners see a notice and the update command under
+Admin → Version. Set `DEPLOYER_UPDATE_CHECK=off` to disable the check.
+
 ## Deployment
 
 - **systemd**: copy the release binary to `/usr/local/bin/deployer`, place your

@@ -127,7 +127,8 @@ case "$PREFIX" in /*) ;; *) die "--prefix must be an absolute path" ;; esac
 PREFIX="${PREFIX%/}"
 BIN_DIR="${PREFIX}/bin"
 BIN_PATH="${BIN_DIR}/${BIN_NAME}"
-# The binary has no --version flag, so the installed release is recorded here.
+# Older releases have no --version flag, so the installed release
+# is also recorded here.
 STATE_DIR="${PREFIX}/share/deployer"
 VERSION_FILE="${STATE_DIR}/VERSION"
 
@@ -212,6 +213,15 @@ sha256_of() {
 }
 
 installed_version() {
+  # Newer binaries print "deployer X.Y.Z"; older ones only have the VERSION file.
+  if [ -x "$BIN_PATH" ]; then
+    _out="$("$BIN_PATH" --version 2>/dev/null)" || _out=""
+    case "$_out" in
+      "deployer "[0-9]*)
+        printf 'v%s' "${_out#deployer }" | tr -d '[:space:]'
+        return 0 ;;
+    esac
+  fi
   if [ -f "$VERSION_FILE" ]; then
     head -n 1 "$VERSION_FILE" | tr -d '[:space:]'
   elif [ -x "$BIN_PATH" ]; then

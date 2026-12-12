@@ -1,18 +1,19 @@
 <script :setup>
-  const [{ store, navigate, revealActiveTabs }, UsersPage, AuditPage, SettingsPage, StyleguidePage] = await $importAll([
+  const [{ store, navigate, revealActiveTabs }, UsersPage, AuditPage, SettingsPage, StyleguidePage, VersionPage] = await $importAll([
     "../lib/api.js",
     "./UsersPage.html",
     "./AuditPage.html",
     "./SettingsPage.html",
     "./StyleguidePage.html",
+    "./VersionPage.html",
   ]);
 
   $: role = store.user ? store.user.role : "";
   $: canManageUsers = role === "owner" || role === "admin";
   $: canManageSettings = role === "owner";
 
-  // /admin opens the first section the user may see; /users, /audit, /settings
-  // and /styleguide are the canonical URLs of each section.
+  // /admin opens the first section the user may see; /users, /audit, /settings,
+  // /version and /styleguide are the canonical URLs of each section.
   $: section =
     store.path === "/users" && canManageUsers
       ? "users"
@@ -20,6 +21,8 @@
         ? "settings"
         : store.path === "/styleguide"
           ? "styleguide"
+          : store.path === "/version"
+            ? "version"
           : store.path === "/audit"
             ? "audit"
             : canManageUsers
@@ -41,7 +44,7 @@
     </div>
     <div :if="section !== 'audit'">
       <h1>Admin</h1>
-      <p class="lede">Users and roles, system email settings and the styleguide.</p>
+      <p class="lede">Users and roles, system email settings, version and the styleguide.</p>
     </div>
   </header>
 
@@ -74,6 +77,14 @@
       Email (SMTP)
     </a>
     <a
+      href="/version/"
+      :class.active="section === 'version'"
+      :aria-current="section === 'version' ? 'page' : null"
+      @click.prevent="go('/version/')"
+    >
+      Version<span :if="canManageSettings && store.version && store.version.update_available" class="subnav-dot" aria-label="(update available)"></span>
+    </a>
+    <a
       href="/styleguide/"
       class="subnav-end"
       :class.active="section === 'styleguide'"
@@ -87,5 +98,6 @@
   <UsersPage :if="section === 'users'" />
   <SettingsPage :elseif="section === 'settings'" />
   <StyleguidePage :elseif="section === 'styleguide'" />
+  <VersionPage :elseif="section === 'version'" />
   <AuditPage :else />
 </main>

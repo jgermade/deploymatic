@@ -331,6 +331,8 @@ async fn state_get<B: Backends>(State(app): State<Arc<App<B>>>, headers: HeaderM
                 role: role_str(auth.role),
                 csrf_token: auth.session.csrf_token,
             },
+            // Only signed-in users learn the running version.
+            "version": app.version_info(),
         })),
         SessionAuth::Unauthenticated | SessionAuth::Forbidden => json_ok(json!({
             "setup_mode": false,

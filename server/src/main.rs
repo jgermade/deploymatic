@@ -12,7 +12,7 @@ use deployer_oidc::HttpFetcher;
 use deployer_store::Store;
 use deployer_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
 
-const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>";
+const USAGE: &str = "usage: deployer <check-config|serve> <config.yaml>\n       deployer --version";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Production;
@@ -37,6 +37,10 @@ fn main() -> ExitCode {
     {
         ["check-config", path] => check_config(Path::new(path)),
         ["serve", path] => serve(Path::new(path)),
+        ["--version" | "-V"] => {
+            println!("deployer {}", deployer::version::VERSION);
+            ExitCode::SUCCESS
+        }
         ["--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -198,6 +202,7 @@ async fn run(path: &Path) -> Result<(), String> {
     app.load_ui_notifications().await;
     let setup_token = app.setup_token();
     let app = Arc::new(app);
+    deployer::version::spawn_update_checker(Arc::clone(&app));
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
