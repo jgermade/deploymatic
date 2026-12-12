@@ -1,0 +1,49 @@
+# Used by `helm lint` / `helm template` checks: a minimal valid configuration with
+# every optional part switched on.
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+config:
+  issuers:
+    github:
+      url: https://token.actions.githubusercontent.com
+  admin:
+    public_url: https://deploy.example.com
+    emails: [ops@example.com]
+  projects:
+    my-app:
+      artifact:
+        image: ghcr.io/owner/my-app
+        version_pattern: '^v\d+\.\d+\.\d+$'
+        cosign:
+          identity: https://github.com/owner/my-app/.github/workflows/build.yml@refs/heads/main
+          issuer: https://token.actions.githubusercontent.com
+      environments:
+        production:
+          allow:
+            - issuer: github
+              audience: https://deploy.example.com
+              claims:
+                sub: repo:owner/my-app:environment:production
+          target:
+            type: kubernetes
+            namespace: apps
+            workload: deployment/my-app
+            container: app
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: deploy-example-com-tls
+      hosts: [deploy.example.com]
+rbac:
+  namespaces:
+    - name: apps
+    - name: web
+      rules:
+        - apiGroups: ["*"]
+          resources: ["*"]
+          verbs: ["*"]
+updateCheck: false
+envFrom:
+  - secretRef:
+      name: deploymatic-secrets

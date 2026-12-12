@@ -1,0 +1,141 @@
+# Default values for the DeployMatic chart.
+
+image:
+  repository: ghcr.io/jgermade/deploymatic
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Image digest (sha256:...). Published charts set it to the release's signed image,
+  # and it takes precedence over the tag: the pod runs exactly that image.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# deployer.yaml, written to a ConfigMap. Required: `issuers` and at least one entry
+# in `projects` (see https://github.com/jgermade/deploymatic/blob/main/examples/deployer.yaml).
+# The chart fills in `server` (listen address, database on the volume, cosign
+# binary in the image); keys you set under `server` win.
+# Keep secrets out of it: reference environment variables (`*_env` keys) and provide
+# them with `envFrom` or `env`.
+config: {}
+#  issuers:
+#    github:
+#      url: https://token.actions.githubusercontent.com
+#  admin:
+#    public_url: https://deploy.example.com
+#    emails: [ops@example.com]
+#  projects:
+#    my-app:
+#      ...
+
+# Use an existing Secret holding the whole configuration under the key
+# `deployer.yaml` instead of `config`. It must listen on 0.0.0.0:<containerPort> and
+# keep its database under /var/lib/deployer.
+existingConfigSecret: ""
+
+# Port the server listens on inside the pod (`server.listen` is 0.0.0.0:<this>).
+containerPort: 8080
+
+# Checks GitHub for newer DeployMatic releases every 12 hours (only the public
+# releases/latest redirect). Owners see a notice in the admin panel.
+updateCheck: true
+
+# Extra environment variables, e.g. secrets referenced by `*_env` config keys.
+env: []
+#  - name: DEPLOYER_SMTP_PASSWORD
+#    valueFrom:
+#      secretKeyRef: {name: deploymatic-secrets, key: smtp-password}
+envFrom: []
+#  - secretRef:
+#      name: deploymatic-secrets
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+# DeployMatic speaks plain HTTP: terminate TLS at the ingress.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: deploy.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: deploy-example-com-tls
+  #    hosts: [deploy.example.com]
+
+# SQLite database, audit log, SSH keys and helm/kubectl caches.
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 1Gi
+  annotations: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # Mount the service account token in the pod. Always on when `rbac.namespaces`
+  # is not empty (the kubernetes and helm targets need it in-cluster).
+  automountToken: false
+
+# Lets DeployMatic deploy, with the kubernetes and helm targets, into these namespaces
+# using its own service account (leave `kubeconfig` unset in those targets).
+# One Role + RoleBinding per namespace. Never list the namespace DeployMatic itself
+# runs in to deploy its own release: the deploy would stop the pod running it.
+rbac:
+  namespaces: []
+  #  - name: apps                # rules default to `rbac.defaultRules`
+  #    allowOwnNamespace: false  # refuse the namespace DeployMatic runs in (default)
+  #  - name: web
+  #    rules:                    # a helm target needs whatever its chart creates,
+  #      - apiGroups: ["*"]      # plus Secrets (Helm stores releases in them)
+  #        resources: ["*"]
+  #        verbs: ["*"]
+  # What the kubernetes target needs: `kubectl set image` and `kubectl rollout status`.
+  defaultRules:
+    - apiGroups: ["apps"]
+      resources: [deployments, statefulsets, daemonsets]
+      verbs: [get, list, watch, patch, update]
+    - apiGroups: ["apps"]
+      resources: [replicasets, controllerrevisions]
+      verbs: [get, list, watch]
+    - apiGroups: [""]
+      resources: [pods]
+      verbs: [get, list, watch]
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+resources: {}
+#  requests: {cpu: 50m, memory: 64Mi}
+#  limits: {memory: 512Mi}
+
+# Deploys still running when the pod stops are marked as interrupted on the next start.
+terminationGracePeriodSeconds: 60
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

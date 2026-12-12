@@ -26,8 +26,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # cosign used to sign the release checksums and the container image.
+  # cosign used to sign the release checksums, the container image and the chart.
   COSIGN_VERSION: v3.1.6
+  # helm used to package and push the chart (linux-amd64 runner).
+  HELM_VERSION: v4.3.3
+  HELM_SHA256_LINUX_AMD64: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
 jobs:
   prepare:
@@ -311,6 +314,8 @@ jobs:
   image-publish:
     needs: [prepare, image, publish]
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -334,6 +339,7 @@ jobs:
           GOBIN="${RUNNER_TEMP}/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
       - name: Create the multi-arch index, sign it and attach its digest
+        id: index
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -360,10 +366,87 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${IMAGE}@${DIGEST}" > /dev/null
 
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
           echo "${IMAGE}@${DIGEST}" > IMAGE.txt
           gh release upload "${TAG}" IMAGE.txt --repo "${GITHUB_REPOSITORY}"
           {
             echo "### Container image"
             echo
             echo "\`${IMAGE}@${DIGEST}\` (tags \`${TAG}\`, \`latest\`), signed with cosign."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  # Helm chart: packaged with the release version and the signed image digest,
+  # pushed to oci://ghcr.io/<owner>/charts and signed by digest.
+  chart-publish:
+    needs: [prepare, image-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: Install helm
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' -o "${RUNNER_TEMP}/helm.tar.gz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256_LINUX_AMD64}  ${RUNNER_TEMP}/helm.tar.gz" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${RUNNER_TEMP}/helm.tar.gz" -C "${RUNNER_TEMP}" linux-amd64/helm
+          mv "${RUNNER_TEMP}/linux-amd64/helm" "${RUNNER_TEMP}/bin/helm"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+      - name: Install cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+      - name: Package, push and sign the chart
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.image-publish.outputs.digest }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CHART_DIR=deploy/helm/deploymatic
+          REPO="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          VERSION="${TAG#v}"
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected version ${VERSION}"; exit 1; }
+          [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected image digest ${IMAGE_DIGEST}"; exit 1; }
+
+          # The published chart runs exactly the signed image of this release.
+          sed -i "0,/^  digest: \"\"\$/s//  digest: \"${IMAGE_DIGEST}\"/" "${CHART_DIR}/values.yaml"
+          grep -qx "  digest: \"${IMAGE_DIGEST}\"" "${CHART_DIR}/values.yaml" || { echo "::error::image digest not set in values.yaml"; exit 1; }
+
+          helm lint "${CHART_DIR}" -f "${CHART_DIR}/ci/full-values.yaml"
+          mkdir -p dist
+          helm package "${CHART_DIR}" --version "${VERSION}" --app-version "${TAG}" --destination dist
+          PACKAGE="dist/deploymatic-${VERSION}.tgz"
+
+          printf '%s' "${REGISTRY_PASSWORD}" | helm registry login ghcr.io --username "${REGISTRY_USER}" --password-stdin
+          helm push "${PACKAGE}" "${REPO}" 2>&1 | tee push.log
+          CHART_DIGEST="$(sed -n 's/^Digest: //p' push.log | tr -d '[:space:]')"
+          [[ "${CHART_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the chart digest"; exit 1; }
+          CHART_REF="${REPO#oci://}/deploymatic@${CHART_DIGEST}"
+
+          cosign sign --yes "${CHART_REF}"
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${CHART_REF}" > /dev/null
+
+          echo "${REPO}/deploymatic:${VERSION}@${CHART_DIGEST}" > CHART.txt
+          gh release upload "${TAG}" "${PACKAGE}" CHART.txt --repo "${GITHUB_REPOSITORY}"
+          {
+            echo "### Helm chart"
+            echo
+            echo "\`helm install deploymatic ${REPO}/deploymatic --version ${VERSION}\`"
+            echo
+            echo "\`${CHART_REF}\`, signed with cosign; runs \`ghcr.io/${GITHUB_REPOSITORY,,}@${IMAGE_DIGEST}\`."
           } >> "${GITHUB_STEP_SUMMARY}"

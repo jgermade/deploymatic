@@ -1,0 +1,11 @@
+{{- if not .Values.existingConfigSecret }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "deploymatic.fullname" . }}
+  labels:
+    {{- include "deploymatic.labels" . | nindent 4 }}
+data:
+  deployer.yaml: |
+    {{- include "deploymatic.config" . | nindent 4 }}
+{{- end }}
