@@ -13,22 +13,20 @@ digest.
 
 ```bash
 helm install deploymatic oci://ghcr.io/jgermade/charts/deploymatic \
-  --version 0.2.7 --namespace deploymatic --create-namespace -f values.yaml
+  --namespace deploymatic --create-namespace -f values.yaml
 ```
 
-A minimal `values.yaml`:
+Or let the setup script ask for the domain and run it for you:
+
+```bash
+curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- install --method helm
+```
+
+A minimal `values.yaml`: only the domain is required. Projects can be added later,
+here or in the admin panel.
 
 ```yaml
-config:
-  issuers:
-    github:
-      url: https://token.actions.githubusercontent.com
-  admin:
-    public_url: https://deploy.example.com
-    emails: [ops@example.com]
-  projects:
-    my-app:
-      # see examples/deploymatic.yaml in the repository
+domain: deploy.example.com     # admin.public_url becomes https://deploy.example.com
 ingress:
   enabled: true
   className: nginx
@@ -41,8 +39,21 @@ ingress:
 ```
 
 The chart fills in `server` (listen on `0.0.0.0:8080`, database on the volume, cosign
-from the image). On first start DeployMatic prints a one-time setup token in its log;
-`helm install` prints the command to read it.
+from the image) and, when `config.issuers` is empty, the GitHub Actions issuer as
+`github`.
+
+### First start: setup mode
+
+With no owner yet, DeployMatic starts in setup mode. Generate a one-time setup token
+(valid for 1 hour) in the pod:
+
+```bash
+kubectl exec -n deploymatic deploy/deploymatic -- deploymatic setup-token /etc/deploymatic/deploymatic.yaml
+```
+
+Open `https://<domain>/setup` and enter the token, the owner email and the SMTP
+settings. A verification code is emailed to the owner: entering it confirms the owner
+address and the SMTP settings, and creates the owner account.
 
 Verify the chart and image before installing:
 

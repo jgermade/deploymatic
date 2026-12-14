@@ -13,8 +13,16 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# deploymatic.yaml, written to a ConfigMap. Required: `issuers` and at least one entry
-# in `projects` (see https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml).
+# Domain DeployMatic is reached at (e.g. deploy.example.com). Sets `admin.public_url`
+# to https://<domain> unless `config.admin.public_url` is given. One of the two is
+# required: with no owner yet, DeployMatic starts in setup mode at
+# https://<domain>/setup.
+domain: ""
+
+# deploymatic.yaml, written to a ConfigMap. Everything is optional: with no
+# `issuers`, the GitHub Actions issuer is added as `github`; projects can be defined
+# here or in the admin panel (see
+# https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml).
 # The chart fills in `server` (listen address, database on the volume, cosign
 # binary in the image); keys you set under `server` win.
 # Keep secrets out of it: reference environment variables (`*_env` keys) and provide
@@ -23,9 +31,6 @@ config: {}
 #  issuers:
 #    github:
 #      url: https://token.actions.githubusercontent.com
-#  admin:
-#    public_url: https://deploy.example.com
-#    emails: [ops@example.com]
 #  projects:
 #    my-app:
 #      ...

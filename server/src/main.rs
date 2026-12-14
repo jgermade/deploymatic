@@ -14,8 +14,8 @@ use deploymatic_oidc::HttpFetcher;
 use deploymatic_store::Store;
 use deploymatic_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
 
-const USAGE: &str =
-    "usage: deploymatic <check-config|serve> <config.yaml>\n       deploymatic --version";
+const USAGE: &str = "usage: deploymatic <check-config|serve|setup-token> <config.yaml>\n       \
+                     deploymatic --version";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Production;
@@ -40,6 +40,7 @@ fn main() -> ExitCode {
     {
         ["check-config", path] => check_config(Path::new(path)),
         ["serve", path] => serve(Path::new(path)),
+        ["setup-token", path] => setup_token(Path::new(path)),
         ["--version" | "-V"] => {
             println!("deploymatic {}", deploymatic::version::VERSION);
             ExitCode::SUCCESS
@@ -64,6 +65,48 @@ fn check_config(path: &Path) -> ExitCode {
                 config.issuers.len(),
                 config.projects.len(),
                 environments
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints a one-time token for the first-boot setup page. Run it on the server, as
+/// the user the service runs as (it writes the token's hash to the database).
+fn setup_token(path: &Path) -> ExitCode {
+    let config = match Config::load(path) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(admin) = &config.admin else {
+        eprintln!(
+            "the admin panel is not enabled: add `admin.public_url` to {}",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    };
+    let store = match Store::open(&config.server.database) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("{}: {e}", config.server.database.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    match deploymatic::setup::issue_setup_token(&store, deploymatic::now()) {
+        Ok(token) => {
+            println!("{token}");
+            eprintln!(
+                "Setup token valid for {} minutes. Open {}/setup and paste it there.\n\
+                 Generating a new token invalidates this one.",
+                deploymatic::setup::SETUP_TOKEN_TTL_SECS / 60,
+                admin.public_url.trim_end_matches('/')
             );
             ExitCode::SUCCESS
         }
@@ -204,7 +247,7 @@ async fn run(path: &Path) -> Result<(), String> {
     }
     app.load_config_source(path);
     app.load_ui_notifications().await;
-    let setup_token = app.setup_token();
+    let setup_mode = app.is_setup_mode();
     let app = Arc::new(app);
     deploymatic::version::spawn_update_checker(Arc::clone(&app));
 
@@ -212,13 +255,16 @@ async fn run(path: &Path) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {listen}: {e}"))?;
     tracing::info!(%listen, "deploymatic listening");
-    if let (Some(token), Some(public_url)) = (setup_token, admin_public_url) {
+    if let (true, Some(public_url)) = (setup_mode, admin_public_url) {
         eprintln!(
             "\n============================================================\n\
              SETUP MODE — no owner account exists yet\n\
-             Open:  {public_url}/setup\n\
-             Token: {token}\n\
-             ============================================================\n"
+             1. Generate a setup token on this server:\n\
+             \x20    deploymatic setup-token {}\n\
+             2. Open {}/setup and enter it with the owner email and SMTP settings.\n\
+             ============================================================\n",
+            path.display(),
+            public_url.trim_end_matches('/')
         );
     }
 

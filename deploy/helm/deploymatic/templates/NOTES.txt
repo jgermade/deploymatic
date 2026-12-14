@@ -1,14 +1,22 @@
 DeployMatic {{ .Chart.AppVersion }} is running as {{ include "deploymatic.fullname" . }} in {{ .Release.Namespace }}.
 Image: {{ include "deploymatic.image" . }}
 
-First start: with the admin panel enabled and no owner yet, DeployMatic starts in setup
-mode and prints a one-time setup token in its log:
+First start: with no owner yet, DeployMatic starts in setup mode. Generate a one-time
+setup token (valid for 1 hour) in the pod:
 
-  kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "deploymatic.fullname" . }} | grep -A1 "Token:"
+  kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "deploymatic.fullname" . }} -- deploymatic setup-token /etc/deploymatic/deploymatic.yaml
+
+then enter it in the setup page with the owner email and the SMTP settings. A code
+is emailed to the owner: it confirms both the address and the SMTP settings.
 
 {{- if .Values.ingress.enabled }}
 
 Open https://{{ (first .Values.ingress.hosts).host }}/setup to finish setup.
+{{- else if .Values.domain }}
+
+Open https://{{ .Values.domain }}/setup to finish setup. Without an ingress, reach it with:
+
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "deploymatic.fullname" . }} 8080:{{ .Values.service.port }}
 {{- else }}
 
 Without an ingress, reach it with:

@@ -912,9 +912,39 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
 async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
     let h = start_admin_fresh().await;
 
-    // Without an owner in SQLite, setup mode is active and a token was generated.
-    let setup_token = h.app.setup_token().expect("setup token generated");
+    // Without an owner in SQLite, setup mode is active. No token exists until one is
+    // generated in a terminal (`deploymatic setup-token`), so any token is refused.
+    assert!(h.app.is_setup_mode());
+    let no_token_yet = post_form(
+        &h,
+        "/setup/start",
+        None,
+        &[
+            ("setup_token", "guess"),
+            ("owner_email", "boss@example.com"),
+            ("smtp_host", "127.0.0.1"),
+            ("smtp_port", "1025"),
+            ("smtp_from", "deploymatic@example.com"),
+            ("smtp_tls", "none"),
+        ],
+    )
+    .await;
+    assert!(
+        no_token_yet
+            .headers()
+            .get("location")
+            .expect("location")
+            .to_str()
+            .expect("str")
+            .contains("Invalid+or+expired+setup+token")
+    );
+    assert_eq!(h.app.mailer.count(), 0);
+
+    // A token from an earlier run of `setup-token` stops working once a new one is generated.
+    let stale_token = h.app.issue_setup_token().expect("setup token generated");
+    let setup_token = h.app.issue_setup_token().expect("setup token generated");
     assert!(!setup_token.is_empty());
+    assert_ne!(stale_token, setup_token);
 
     // `/` serves the SPA shell and `/api/admin/state` reports `setup_mode: true`
     // pre-filled from YAML SMTP defaults.
@@ -944,7 +974,7 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
         "/setup/start",
         None,
         &[
-            ("setup_token", "wrong-token"),
+            ("setup_token", stale_token.as_str()),
             ("owner_email", "boss@example.com"),
             ("smtp_host", "127.0.0.1"),
             ("smtp_port", "1025"),
@@ -961,7 +991,7 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
             .expect("location")
             .to_str()
             .expect("str")
-            .contains("Invalid+setup+token")
+            .contains("Invalid+or+expired+setup+token")
     );
     assert_eq!(h.app.mailer.count(), 0);
 
@@ -1030,8 +1060,20 @@ async fn setup_mode_verifies_token_smtp_and_otp_before_creating_owner() {
     let verify_ok = post_form(&h, "/setup/verify", None, &[("code", code.as_str())]).await;
     assert_eq!(verify_ok.status(), StatusCode::SEE_OTHER);
     let cookie = extract_cookie_header(&verify_ok).expect("owner session cookie");
-    assert!(h.app.setup_token().is_none());
+    assert!(!h.app.is_setup_mode());
     assert!(h.app.store.has_owner().expect("owner created"));
+    // The token is consumed, and no new one can be generated once an owner exists.
+    assert!(
+        h.app
+            .store
+            .get_admin_setting(deploymatic_store::SETUP_TOKEN_SETTING)
+            .expect("setting")
+            .is_none()
+    );
+    assert!(matches!(
+        h.app.issue_setup_token(),
+        Err(deploymatic::setup::SetupTokenError::OwnerExists)
+    ));
     let owner = h
         .app
         .store
@@ -1558,7 +1600,7 @@ async fn rate_limiting_protects_setup_otp_and_webhook_endpoints() {
 #[tokio::test]
 async fn admin_json_api_lifecycle() {
     let h = start_admin_fresh().await;
-    let setup_token = h.app.setup_token().expect("setup token");
+    let setup_token = h.app.issue_setup_token().expect("setup token");
 
     // 1. State reports setup_mode: true before commissioning.
     let state: serde_json::Value = h

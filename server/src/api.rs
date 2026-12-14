@@ -385,7 +385,7 @@ async fn metrics<B: Backends>(State(app): State<Arc<App<B>>>) -> Result<Response
         .await
         .map_err(internal)?;
     let uptime = app.started_at.elapsed().as_secs();
-    let setup_mode = u8::from(app.setup_token().is_some());
+    let setup_mode = u8::from(app.is_setup_mode());
 
     let mut out = String::with_capacity(512);
     out.push_str("# HELP deploymatic_uptime_seconds Seconds since deploymatic started.\n");

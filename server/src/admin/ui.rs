@@ -1108,10 +1108,10 @@ pub(crate) fn setup_page(view: &SetupView<'_>) -> String {
            <div class=\"card\">\n\
              <div class=\"kicker\">Commissioning // Station 00</div>\n\
              <h1>Initial setup</h1>\n\
-             <p class=\"muted\">No owner account is registered in SQLite. Paste the one-time setup token from the server terminal, specify the owner email, and configure the outbound SMTP relay. A 6-digit verification code will be sent before commissioning completes.</p>\n\
+             <p class=\"muted\">No owner account is registered in SQLite. Generate a one-time setup token in a terminal on the server (<code>deploymatic setup-token &lt;config.yaml&gt;</code>), paste it here, specify the owner email, and configure the outbound SMTP relay. A 6-digit verification code will be sent before commissioning completes.</p>\n\
              <form method=\"post\" action=\"/setup/start\">\n\
                <label for=\"setup-token\">Setup token (from terminal)</label>\n\
-               <input id=\"setup-token\" name=\"setup_token\" type=\"text\" required autocomplete=\"off\" placeholder=\"Paste token from server logs\">\n\
+               <input id=\"setup-token\" name=\"setup_token\" type=\"text\" required autocomplete=\"off\" placeholder=\"deploymatic setup-token &lt;config.yaml&gt;\">\n\
                <label for=\"owner-email\">Owner email</label>\n\
                <input id=\"owner-email\" name=\"owner_email\" type=\"email\" required value=\"{owner_email}\" placeholder=\"owner@example.com\">\n\
                <hr class=\"divider\">\n\

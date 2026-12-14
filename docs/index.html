@@ -68,7 +68,7 @@
             <code id="oneliner"><span class="prompt" aria-hidden="true">$</span> curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh</code>
             <button type="button" class="copy" data-copy="curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh">Copy</button>
           </div>
-          <p class="fine">Install, reinstall, update or uninstall from one menu. <a href="setup.sh">Read the script</a> before you run it.</p>
+          <p class="fine">Install as a binary, a Docker container or with Helm; reinstall, update or uninstall from the same menu. <a href="setup.sh">Read the script</a> before you run it.</p>
           <div class="cta">
             <a class="btn primary" href="#start">Get started</a>
             <a class="btn ghost" href="https://github.com/jgermade/deploymatic/releases/latest">Download the latest release</a>
@@ -269,22 +269,22 @@
     <section id="start" class="band">
       <div class="wrap">
         <h2>Get started</h2>
-        <p class="section-lede">One binary with the admin UI built in, installed with one line. Put it behind your TLS reverse proxy.</p>
+        <p class="section-lede">One binary with the admin UI built in, installed with one line as a binary, a Docker container or a Helm release. Put it behind your TLS reverse proxy.</p>
         <div class="steps">
           <div class="step">
             <h3><span>1</span> Install</h3>
-            <p>The setup script picks the archive for your platform from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a>, checks it against <code>SHA256SUMS.txt</code> (and its Sigstore signature, when <code>cosign</code> is installed) and installs <code>/usr/local/bin/deploymatic</code>. On Linux it can also set up the systemd service.</p>
+            <p>The setup script asks how to install it: the binary for your platform (optionally as a systemd service), the signed container image with Docker, or the signed chart with Helm. Everything comes from the <a href="https://github.com/jgermade/deploymatic/releases/latest">latest release</a> and is checked against its checksums and Sigstore signatures (when <code>cosign</code> is installed). It also asks for the domain the admin panel will live at.</p>
 <pre class="code small"><code>curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh</code></pre>
           </div>
           <div class="step">
-            <h3><span>2</span> Configure</h3>
-            <p>Start from the <a href="https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml">example configuration</a>: issuers, projects, environments and who may deploy them.</p>
-<pre class="code small"><code>deploymatic check-config deploymatic.yaml</code></pre>
+            <h3><span>2</span> Claim it</h3>
+            <p>With no owner yet, DeployMatic starts in setup mode. Generate a one-time token on the server, open <code>https://&lt;domain&gt;/setup</code>, and enter it with the owner email and your SMTP settings. The code emailed to the owner confirms both.</p>
+<pre class="code small"><code>deploymatic setup-token deploymatic.yaml</code></pre>
           </div>
           <div class="step">
-            <h3><span>3</span> Serve</h3>
-            <p>Run it, open the admin panel to finish setup, and add your first deploy.</p>
-<pre class="code small"><code>deploymatic serve deploymatic.yaml</code></pre>
+            <h3><span>3</span> Deploy</h3>
+            <p>Add projects in the admin panel, or in the configuration starting from the <a href="https://github.com/jgermade/deploymatic/blob/main/examples/deploymatic.yaml">example</a>, and run your first deploy.</p>
+<pre class="code small"><code>deploymatic check-config deploymatic.yaml</code></pre>
           </div>
         </div>
       </div>

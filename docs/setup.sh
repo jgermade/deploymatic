@@ -1,26 +1,38 @@
 #!/bin/sh
-# DeployMatic setup: install, reinstall, update or uninstall the `deploymatic` binary.
+# DeployMatic setup: install, reinstall, update or uninstall DeployMatic as a binary
+# (optionally a systemd service), as a Docker container, or in Kubernetes with Helm.
 #
 #   curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
 #
 # Non-interactive:
 #
 #   curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- install --yes
+#   curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- install --method docker --domain deploy.example.com
 #   curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update
 #
-# Actions: install, reinstall, update, uninstall.
+# Actions: install, reinstall, update, uninstall, setup-token.
 # Options:
+#   --method M         binary (default), docker or helm
+#   --domain DOMAIN    domain the admin panel is reached at (https://DOMAIN)
 #   --version vX.Y.Z   install that release instead of the latest
-#   --prefix DIR       install under DIR (default /usr/local; binary in DIR/bin)
-#   --service          on Linux with systemd, also set up the deploymatic service
-#   --no-service       never touch the systemd service
-#   --purge            on uninstall, also delete /etc/deploymatic and /var/lib/deploymatic
+#   --prefix DIR       binary: install under DIR (default /usr/local; binary in DIR/bin)
+#   --service          binary: on Linux with systemd, also set up the deploymatic service
+#   --no-service       binary: never touch the systemd service
+#   --port PORT        docker: host port, bound to 127.0.0.1 (default 8080)
+#   --namespace NS     helm: namespace (default deploymatic)
+#   --ingress-class C  helm: create an ingress for DOMAIN with this class ("-" for the default)
+#   --purge            on uninstall, also delete the configuration and data
 #   --require-signature  refuse to install unless cosign verified the release signature
 #   -y, --yes          assume "yes" to every question
 #
+# A fresh install starts in setup mode: the script generates a one-time setup token
+# (`deploymatic setup-token`) to enter at https://DOMAIN/setup, with the owner email
+# and the SMTP settings; a code emailed to the owner confirms both.
+#
 # Every archive is checked against the release's SHA256SUMS.txt before it is installed.
 # Releases after v0.2.4 also sign SHA256SUMS.txt with Sigstore (keyless, from the
-# release workflow); when cosign is installed the signature is verified first.
+# release workflow); when cosign is installed the signature is verified first, and
+# so are the container image and the Helm chart.
 
 set -eu
 
@@ -31,8 +43,22 @@ UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
 CONFIG_DIR="/etc/deploymatic"
 DATA_DIR="/var/lib/deploymatic"
 
+IMAGE_REPO="ghcr.io/jgermade/deploymatic"
+CHART_REF="oci://ghcr.io/jgermade/charts/deploymatic"
+CHART_REPO="ghcr.io/jgermade/charts/deploymatic"
+CONTAINER_NAME="deploymatic"
+VOLUME_NAME="deploymatic-data"
+RELEASE_NAME="deploymatic"
+CONFIG_FILE="${CONFIG_DIR}/deploymatic.yaml"
+CONTAINER_CONFIG="/etc/deploymatic/deploymatic.yaml"
+
 PREFIX="${DEPLOYMATIC_PREFIX:-/usr/local}"
 VERSION="${DEPLOYMATIC_VERSION:-}"
+METHOD="${DEPLOYMATIC_METHOD:-}"
+DOMAIN="${DEPLOYMATIC_DOMAIN:-}"
+HOST_PORT="${DEPLOYMATIC_PORT:-8080}"
+NAMESPACE="${DEPLOYMATIC_NAMESPACE:-deploymatic}"
+INGRESS_CLASS=""
 ACTION=""
 ASSUME_YES=0
 SERVICE_MODE="ask"
@@ -48,6 +74,9 @@ LAST_UNSIGNED="0.2.4"
 LAST_LEGACY="0.2.7"
 LEGACY_NAME="deployer"
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
+# The last release without `deploymatic setup-token` and without setup mode for a
+# configuration with no projects. Docker and Helm installs need a newer one.
+LAST_WITHOUT_SETUP_TOKEN="0.2.9"
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -67,17 +96,22 @@ die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 
 usage() {
   cat >&2 <<'EOF_USAGE'
-usage: setup.sh [install|reinstall|update|uninstall] [options]
+usage: setup.sh [install|reinstall|update|uninstall|setup-token] [options]
 
 With no action, an interactive menu is shown (or, without a terminal,
 deploymatic is installed, or updated if it is already installed).
 
 Options:
+  --method M         binary (default), docker or helm
+  --domain DOMAIN    domain the admin panel is reached at (https://DOMAIN)
   --version vX.Y.Z   install that release instead of the latest
-  --prefix DIR       install under DIR (default /usr/local; binary in DIR/bin)
-  --service          on Linux with systemd, also set up the deploymatic service
-  --no-service       never touch the systemd service
-  --purge            on uninstall, also delete /etc/deploymatic and /var/lib/deploymatic
+  --prefix DIR       binary: install under DIR (default /usr/local; binary in DIR/bin)
+  --service          binary: on Linux with systemd, also set up the deploymatic service
+  --no-service       binary: never touch the systemd service
+  --port PORT        docker: host port, bound to 127.0.0.1 (default 8080)
+  --namespace NS     helm: namespace (default deploymatic)
+  --ingress-class C  helm: create an ingress for DOMAIN with this class ("-" for the default)
+  --purge            on uninstall, also delete the configuration and data
   --require-signature  refuse to install unless cosign verified the release signature
   -y, --yes          assume "yes" to every question
 EOF_USAGE
@@ -110,14 +144,36 @@ ask() {
   esac
 }
 
+# ask_value "question" default -> prints the answer (the default without a terminal)
+ask_value() {
+  if [ "$ASSUME_YES" -eq 1 ] || ! has_tty; then printf '%s' "$2"; return; fi
+  if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2" >&2; else printf '%s: ' "$1" >&2; fi
+  read -r _val </dev/tty || _val=""
+  [ -n "$_val" ] || _val="$2"
+  printf '%s' "$_val"
+}
+
 # ---------------------------------------------------------------------------
 # Arguments
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    install|reinstall|update|upgrade|uninstall|remove)
+    install|reinstall|update|upgrade|uninstall|remove|setup-token|token)
       [ -z "$ACTION" ] || die "only one action at a time"
-      case "$1" in upgrade) ACTION="update" ;; remove) ACTION="uninstall" ;; *) ACTION="$1" ;; esac ;;
+      case "$1" in
+        upgrade) ACTION="update" ;; remove) ACTION="uninstall" ;; token) ACTION="setup-token" ;;
+        *) ACTION="$1" ;;
+      esac ;;
+    --method) [ $# -ge 2 ] || die "--method needs a value"; METHOD="$2"; shift ;;
+    --method=*) METHOD="${1#*=}" ;;
+    --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN="$2"; shift ;;
+    --domain=*) DOMAIN="${1#*=}" ;;
+    --port) [ $# -ge 2 ] || die "--port needs a value"; HOST_PORT="$2"; shift ;;
+    --port=*) HOST_PORT="${1#*=}" ;;
+    --namespace|-n) [ $# -ge 2 ] || die "--namespace needs a value"; NAMESPACE="$2"; shift ;;
+    --namespace=*) NAMESPACE="${1#*=}" ;;
+    --ingress-class) [ $# -ge 2 ] || die "--ingress-class needs a value"; INGRESS_CLASS="$2"; shift ;;
+    --ingress-class=*) INGRESS_CLASS="${1#*=}" ;;
     --version) [ $# -ge 2 ] || die "--version needs a value"; VERSION="$2"; shift ;;
     --version=*) VERSION="${1#*=}" ;;
     --prefix) [ $# -ge 2 ] || die "--prefix needs a value"; PREFIX="$2"; shift ;;
@@ -139,6 +195,20 @@ if [ -n "$VERSION" ]; then
     || die "invalid version: $VERSION (expected vX.Y.Z)"
 fi
 case "$PREFIX" in /*) ;; *) die "--prefix must be an absolute path" ;; esac
+case "$METHOD" in
+  ""|binary|docker|helm) ;;
+  bin) METHOD="binary" ;; container) METHOD="docker" ;; kubernetes|k8s) METHOD="helm" ;;
+  *) die "unknown method: ${METHOD} (binary, docker or helm)" ;;
+esac
+printf '%s' "$HOST_PORT" | grep -Eq '^[0-9]{1,5}$' && [ "$HOST_PORT" -ge 1 ] && [ "$HOST_PORT" -le 65535 ] \
+  || die "invalid --port: ${HOST_PORT}"
+# A Kubernetes namespace name (RFC 1123 label).
+printf '%s' "$NAMESPACE" | grep -Eq '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$' \
+  || die "invalid --namespace: ${NAMESPACE}"
+if [ -n "$INGRESS_CLASS" ] && [ "$INGRESS_CLASS" != "-" ]; then
+  printf '%s' "$INGRESS_CLASS" | grep -Eq '^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' \
+    || die "invalid --ingress-class: ${INGRESS_CLASS}"
+fi
 PREFIX="${PREFIX%/}"
 BIN_DIR="${PREFIX}/bin"
 BIN_PATH="${BIN_DIR}/${BIN_NAME}"
@@ -178,6 +248,10 @@ setup_privileges() {
   fi
 }
 
+# Sets OS, and TARGET for the binary (empty, with TARGET_ERROR, where no binary is
+# published: Docker and Helm installs still work there).
+TARGET=""
+TARGET_ERROR=""
 detect_target() {
   _os="$(uname -s)"; _arch="$(uname -m)"
   case "$_os" in
@@ -185,14 +259,14 @@ detect_target() {
       case "$_arch" in
         x86_64|amd64) TARGET="x86_64-unknown-linux-gnu" ;;
         aarch64|arm64) TARGET="aarch64-unknown-linux-gnu" ;;
-        *) die "unsupported architecture: $_arch (Linux x86_64 and arm64 are published)" ;;
+        *) TARGET_ERROR="unsupported architecture: $_arch (Linux x86_64 and arm64 are published)" ;;
       esac ;;
     Darwin)
       case "$_arch" in
         arm64|aarch64) TARGET="aarch64-apple-darwin" ;;
-        *) die "unsupported Mac: $_arch (only Apple silicon builds are published)" ;;
+        *) TARGET_ERROR="unsupported Mac: $_arch (only Apple silicon builds are published)" ;;
       esac ;;
-    *) die "unsupported system: $_os (Linux and macOS are published)" ;;
+    *) TARGET_ERROR="unsupported system: $_os (Linux and macOS are published)" ;;
   esac
   OS="$_os"
 }
@@ -354,6 +428,7 @@ verify_signature() {
 }
 
 install_binary() {
+  [ -n "$TARGET" ] || die "${TARGET_ERROR}; try --method docker or --method helm"
   resolve_version
   if ! version_gt "$VERSION" "$LAST_LEGACY"; then
     die "${VERSION} predates the rename to '${BIN_NAME}'; install it with that release's script: curl -fsSL https://raw.githubusercontent.com/${REPO}/${VERSION}/docs/setup.sh | sh"
@@ -518,14 +593,18 @@ setup_service() {
   as_root chown "${SERVICE_NAME}:${SERVICE_NAME}" "$DATA_DIR"
   as_root chmod 0700 "$DATA_DIR"
 
-  if [ ! -f "${CONFIG_DIR}/deploymatic.yaml" ]; then
+  if [ -f "$CONFIG_FILE" ]; then
+    info "${C_DIM}Keeping the existing ${CONFIG_FILE}${C_RESET}"
+    check_admin_config "$CONFIG_FILE"
+  elif supports_setup_token; then
+    write_fresh_config "127.0.0.1:8080" "$(command -v cosign 2>/dev/null || printf '/usr/local/bin/cosign')"
+    FRESH_CONFIG=1
+  else
     download "${_raw}/examples/deploymatic.yaml" "${TMP_DIR}/deploymatic.yaml" \
       || die "could not download the example configuration"
-    as_root cp "${TMP_DIR}/deploymatic.yaml" "${CONFIG_DIR}/deploymatic.yaml"
-    as_root chmod 0644 "${CONFIG_DIR}/deploymatic.yaml"
-    ok "example configuration written to ${CONFIG_DIR}/deploymatic.yaml"
-  else
-    info "${C_DIM}Keeping the existing ${CONFIG_DIR}/deploymatic.yaml${C_RESET}"
+    as_root cp "${TMP_DIR}/deploymatic.yaml" "$CONFIG_FILE"
+    as_root chmod 0644 "$CONFIG_FILE"
+    ok "example configuration written to ${CONFIG_FILE}"
   fi
 
   download "${_raw}/deploy/deploymatic.service" "${TMP_DIR}/deploymatic.service" \
@@ -547,11 +626,32 @@ restart_service_if_running() {
   fi
 }
 
+# Offers to start a service whose configuration was just written, and to generate the
+# first setup token.
+start_fresh_service() {
+  [ "$FRESH_CONFIG" -eq 1 ] && service_installed && has_systemd || return 0
+  service_active && return 0
+  ask "Start ${SERVICE_NAME} now and generate a setup token?" y || return 0
+  setup_privileges /etc
+  step "Starting ${SERVICE_NAME}.service"
+  as_root systemctl start "$SERVICE_NAME" || { warn "start failed; check: journalctl -u ${SERVICE_NAME}"; return 0; }
+  ok "${SERVICE_NAME}.service started"
+  wait_for "the server" binary_healthy || warn "${SERVICE_NAME} is not answering yet; check: journalctl -u ${SERVICE_NAME}"
+  print_setup_token binary
+}
+
+binary_healthy() { curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; }
+
 next_steps() {
   info ""
   info "${C_BOLD}Next steps${C_RESET}"
   if service_installed; then
-    if service_active; then
+    if service_active && [ "$FRESH_CONFIG" -eq 1 ]; then
+      info "  Put it behind a TLS-terminating reverse proxy for ${PUBLIC_URL} -> http://127.0.0.1:8080"
+      info "  New setup token:  sh setup.sh setup-token"
+      info "  Logs:             journalctl -u ${SERVICE_NAME} -f"
+      return 0
+    elif service_active; then
       info "  Logs:     journalctl -u ${SERVICE_NAME} -f"
     else
       info "  1. Edit ${CONFIG_DIR}/deploymatic.yaml (issuers, projects, environments)."
@@ -564,12 +664,437 @@ next_steps() {
     info "  3. Serve it:  ${BIN_NAME} serve deploymatic.yaml"
   fi
   info "  Put it behind a TLS-terminating reverse proxy, then open the admin panel to finish setup."
+  if supports_setup_token; then
+    info "  On first start, get the setup token with:  sudo -u ${SERVICE_NAME} ${BIN_NAME} setup-token ${CONFIG_FILE}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Configuration and setup mode
+
+FRESH_CONFIG=0
+PUBLIC_URL=""
+
+# supports_setup_token: true when $VERSION has `deploymatic setup-token` and starts in
+# setup mode without projects.
+supports_setup_token() { [ -n "$VERSION" ] && version_gt "$VERSION" "$LAST_WITHOUT_SETUP_TOKEN"; }
+
+require_setup_token_release() {
+  supports_setup_token \
+    || die "installing with ${METHOD} needs a release newer than v${LAST_WITHOUT_SETUP_TOKEN} (asked for ${VERSION})"
+}
+
+# Asks for the domain (once) and sets DOMAIN and PUBLIC_URL. Accepts a bare domain
+# (deploy.example.com -> https://deploy.example.com), localhost[:port] for a local
+# trial (-> http://localhost:<port>), or a full https:// origin.
+resolve_domain() {
+  [ -n "$PUBLIC_URL" ] && return 0
+  if [ -z "$DOMAIN" ]; then
+    has_tty && [ "$ASSUME_YES" -eq 0 ] \
+      || die "--domain is required (the domain the admin panel is reached at, e.g. deploy.example.com)"
+    info ""
+    info "DeployMatic needs the domain its admin panel will be reached at, e.g. deploy.example.com"
+    info "${C_DIM}(the first-boot setup page will be https://<domain>/setup; use 'localhost' to try it locally)${C_RESET}"
+    DOMAIN="$(ask_value "Domain" "")"
+    [ -n "$DOMAIN" ] || die "a domain is required"
+  fi
+  _d="$DOMAIN"
+  case "$_d" in
+    https://*) _d="${_d#https://}"; _d="${_d%/}" ;;
+    http://*) _d="${_d#http://}"; _d="${_d%/}"
+      case "$_d" in localhost|localhost:*|127.0.0.1|127.0.0.1:*) ;;
+        *) die "use https:// for ${DOMAIN} (plain http:// is only for localhost)" ;; esac ;;
+  esac
+  printf '%s' "$_d" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$' \
+    || die "invalid domain: ${DOMAIN}"
+  DOMAIN="$(printf '%s' "${_d%%:*}" | tr '[:upper:]' '[:lower:]')"
+  _port="${_d#"${_d%%:*}"}"
+  case "$DOMAIN" in
+    localhost|127.0.0.1)
+      if [ -z "$_port" ]; then
+        if [ "$METHOD" = "docker" ]; then _port=":${HOST_PORT}"; else _port=":8080"; fi
+      fi
+      PUBLIC_URL="http://${DOMAIN}${_port}" ;;
+    *) PUBLIC_URL="https://${DOMAIN}${_port}" ;;
+  esac
+}
+
+# write_fresh_config LISTEN COSIGN [as_root]: writes $CONFIG_FILE for a new install:
+# the admin panel at $PUBLIC_URL, the GitHub Actions issuer and no projects yet, so
+# the server starts in setup mode.
+write_fresh_config() {
+  resolve_domain
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
+  cat >"${TMP_DIR}/deploymatic.yaml" <<EOF_CONFIG
+# DeployMatic configuration, written by setup.sh.
+# Projects can be added here or in the admin panel. Reference:
+# https://github.com/${REPO}/blob/${VERSION}/examples/deploymatic.yaml
+server:
+  listen: $1
+  database: /var/lib/deploymatic/deploymatic.db
+  cosign_binary: $2
+
+# The admin panel. With no owner yet it starts in setup mode at ${PUBLIC_URL}/setup.
+admin:
+  public_url: ${PUBLIC_URL}
+
+issuers:
+  github:
+    url: ${OIDC_ISSUER}
+    max_token_age_secs: 300
+EOF_CONFIG
+  setup_privileges /etc
+  as_root mkdir -p "$CONFIG_DIR"
+  as_root cp "${TMP_DIR}/deploymatic.yaml" "$CONFIG_FILE"
+  as_root chmod 0644 "$CONFIG_FILE"
+  ok "configuration written to ${CONFIG_FILE} (admin panel at ${PUBLIC_URL})"
+}
+
+# Warns when an existing configuration has no admin panel: there is no setup mode then.
+check_admin_config() {
+  grep -Eq '^admin:' "$1" 2>/dev/null && return 0
+  warn "$1 has no 'admin:' section: add 'admin: {public_url: https://<domain>}' to enable the admin panel and its setup page"
+}
+
+# wait_for "what" COMMAND...: retries COMMAND for up to a minute.
+wait_for() {
+  _what="$1"; shift
+  _i=0
+  while [ "$_i" -lt 30 ]; do
+    if "$@"; then return 0; fi
+    _i=$((_i + 1))
+    sleep 2
+  done
+  return 1
+}
+
+# print_setup_token METHOD: generates a one-time setup token on the server and shows
+# where to use it.
+print_setup_token() {
+  step "Generating a one-time setup token"
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
+  _err="${TMP_DIR}/setup-token.log"
+  case "$1" in
+    binary) _token="$(run_as_service_user "$BIN_PATH" setup-token "$CONFIG_FILE" 2>"$_err")" || _token="" ;;
+    docker) _token="$(docker_cmd exec "$CONTAINER_NAME" deploymatic setup-token "$CONTAINER_CONFIG" 2>"$_err")" || _token="" ;;
+    helm) _token="$(kubectl exec -n "$NAMESPACE" "deploy/${RELEASE_NAME}" -- deploymatic setup-token "$CONTAINER_CONFIG" 2>"$_err")" || _token="" ;;
+  esac
+  if [ -z "$_token" ]; then
+    if grep -q "already complete" "$_err" 2>/dev/null; then
+      ok "setup is already complete (an owner exists); sign in at ${PUBLIC_URL:-the admin panel}"
+    else
+      sed 's/^/  /' "$_err" >&2 2>/dev/null || true
+      warn "could not generate a setup token; retry later with: sh setup.sh setup-token --method $1"
+    fi
+    return 0
+  fi
+  printf '%s' "$_token" | grep -Eq '^[A-Za-z0-9_-]{16,}$' || { warn "unexpected setup-token output"; return 0; }
+  [ -n "$PUBLIC_URL" ] || PUBLIC_URL="$(current_public_url "$1")"
+  info ""
+  info "${C_BOLD}Finish setup in the browser${C_RESET}"
+  info "  Open:   ${PUBLIC_URL:-https://<domain>}/setup"
+  info "  Token:  ${C_BOLD}${_token}${C_RESET}   ${C_DIM}(valid for 1 hour; a new one replaces it)${C_RESET}"
+  info "  Then enter the owner email and the SMTP settings. A verification code is emailed"
+  info "  to the owner: it confirms both the owner address and the SMTP settings."
+  info ""
+}
+
+# The public URL recorded in an installed configuration, if any.
+current_public_url() {
+  case "$1" in
+    binary|docker) sed -n 's/^  public_url: *//p' "$CONFIG_FILE" 2>/dev/null | head -n 1 | tr -d "\"'" ;;
+    helm) kubectl get configmap -n "$NAMESPACE" "$RELEASE_NAME" -o jsonpath='{.data.deploymatic\.yaml}' 2>/dev/null \
+            | sed -n 's/^  public_url: *//p' | head -n 1 | tr -d "\"'" ;;
+  esac
+}
+
+# Runs a command as the service user (it owns the database).
+run_as_service_user() {
+  if [ "$(id -u)" -eq 0 ]; then
+    if command -v runuser >/dev/null 2>&1; then runuser -u "$SERVICE_NAME" -- "$@"
+    else setpriv --reuid="$SERVICE_NAME" --regid="$SERVICE_NAME" --init-groups "$@"; fi
+  elif [ "$(id -un)" = "$SERVICE_NAME" ]; then "$@"
+  elif command -v sudo >/dev/null 2>&1; then sudo -u "$SERVICE_NAME" "$@"
+  elif command -v doas >/dev/null 2>&1; then doas -u "$SERVICE_NAME" "$@"
+  else die "run this as root to generate the setup token"; fi
+}
+
+# ---------------------------------------------------------------------------
+# Signed container image and chart
+
+# Verifies a signed OCI artifact (image or chart) with cosign when it is installed.
+verify_oci_signature() {
+  # verify_oci_signature REF WHAT
+  if ! command -v cosign >/dev/null 2>&1; then
+    [ "$REQUIRE_SIGNATURE" = "1" ] && die "cosign is not installed; it is needed with --require-signature"
+    warn "cosign is not installed: the signature of the $2 is not verified"
+    return 0
+  fi
+  step "Verifying the signature of the $2"
+  _escaped="$(printf '%s' "$VERSION" | sed 's/[.+]/\\&/g')"
+  _identity="^https://github\.com/jgermade/deploymatic/\.github/workflows/release\.yml@refs/(heads/main|tags/${_escaped})\$"
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
+  if cosign verify "$1" \
+      --certificate-identity-regexp "$_identity" \
+      --certificate-oidc-issuer "$OIDC_ISSUER" >/dev/null 2>"${TMP_DIR}/cosign.log"; then
+    ok "signed by the ${REPO} release workflow"
+    return 0
+  fi
+  sed 's/^/  /' "${TMP_DIR}/cosign.log" >&2 || true
+  die "the signature of $1 does not verify; not installing"
+}
+
+# Sets IMAGE_REF to the release's signed image, by digest (from the release's IMAGE.txt).
+resolve_image() {
+  resolve_version
+  require_setup_token_release
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
+  download "https://github.com/${REPO}/releases/download/${VERSION}/IMAGE.txt" "${TMP_DIR}/IMAGE.txt" \
+    || die "${VERSION} has no container image (IMAGE.txt)"
+  IMAGE_REF="$(head -n 1 "${TMP_DIR}/IMAGE.txt" | tr -d '[:space:]')"
+  printf '%s' "$IMAGE_REF" | grep -Eq "^${IMAGE_REPO}@sha256:[0-9a-f]{64}\$" \
+    || die "unexpected image reference in IMAGE.txt: ${IMAGE_REF}"
+  verify_oci_signature "$IMAGE_REF" "container image"
+}
+
+# ---------------------------------------------------------------------------
+# Docker
+
+DOCKER_SUDO=""
+docker_cmd() { if [ -n "$DOCKER_SUDO" ]; then "$DOCKER_SUDO" docker "$@"; else docker "$@"; fi; }
+
+setup_docker() {
+  need docker
+  if docker info >/dev/null 2>&1; then DOCKER_SUDO=""; return 0; fi
+  if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1; then
+    DOCKER_SUDO="sudo"
+    return 0
+  fi
+  die "cannot reach the Docker daemon (is it running, and may this user use it?)"
+}
+
+docker_installed() {
+  command -v docker >/dev/null 2>&1 || return 1
+  docker_cmd container inspect "$CONTAINER_NAME" >/dev/null 2>&1
+}
+
+docker_version() {
+  docker_cmd container inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$CONTAINER_NAME" 2>/dev/null \
+    | tr -d '[:space:]'
+}
+
+docker_port() {
+  _p="$(docker_cmd container inspect -f '{{ (index (index .HostConfig.PortBindings "8080/tcp") 0).HostPort }}' "$CONTAINER_NAME" 2>/dev/null | tr -d '[:space:]')"
+  printf '%s' "${_p:-$HOST_PORT}"
+}
+
+docker_healthy() { docker_cmd exec "$CONTAINER_NAME" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; }
+
+# Creates (or recreates) the container from IMAGE_REF with the configuration in
+# $CONFIG_DIR (read-only) and the data in the $VOLUME_NAME volume.
+run_container() {
+  docker_cmd pull -q "$IMAGE_REF" >/dev/null || die "could not pull ${IMAGE_REF}"
+  if docker_installed; then
+    docker_cmd rm -f "$CONTAINER_NAME" >/dev/null
+  fi
+  _envfile=""
+  [ -f "${CONFIG_DIR}/env" ] && _envfile="${CONFIG_DIR}/env"
+  step "Starting the ${CONTAINER_NAME} container"
+  if [ -n "$_envfile" ]; then
+    docker_cmd run -d --name "$CONTAINER_NAME" --restart unless-stopped \
+      -p "127.0.0.1:${HOST_PORT}:8080" \
+      -v "${VOLUME_NAME}:/var/lib/deploymatic" \
+      -v "${CONFIG_DIR}:/etc/deploymatic:ro" \
+      --env-file "$_envfile" \
+      --label "org.opencontainers.image.version=${VERSION}" \
+      "$IMAGE_REF" >/dev/null || die "could not start the container"
+  else
+    docker_cmd run -d --name "$CONTAINER_NAME" --restart unless-stopped \
+      -p "127.0.0.1:${HOST_PORT}:8080" \
+      -v "${VOLUME_NAME}:/var/lib/deploymatic" \
+      -v "${CONFIG_DIR}:/etc/deploymatic:ro" \
+      --label "org.opencontainers.image.version=${VERSION}" \
+      "$IMAGE_REF" >/dev/null || die "could not start the container"
+  fi
+  ok "${CONTAINER_NAME} running ${VERSION} on 127.0.0.1:${HOST_PORT}"
+  wait_for "the container" docker_healthy || warn "the container is not answering yet; check: docker logs ${CONTAINER_NAME}"
+}
+
+docker_install() {
+  setup_docker
+  resolve_image
+  if [ -f "$CONFIG_FILE" ]; then
+    info "${C_DIM}Keeping the existing ${CONFIG_FILE}${C_RESET}"
+    check_admin_config "$CONFIG_FILE"
+    if ! grep -Eq '^  listen: *"?0\.0\.0\.0:8080"?' "$CONFIG_FILE"; then
+      warn "${CONFIG_FILE} must listen on 0.0.0.0:8080 for the container"
+    fi
+  else
+    write_fresh_config "0.0.0.0:8080" "/usr/local/bin/cosign"
+    FRESH_CONFIG=1
+  fi
+  run_container
+  print_setup_token docker
+  info "${C_BOLD}Next steps${C_RESET}"
+  info "  Put it behind a TLS-terminating reverse proxy for ${PUBLIC_URL:-https://<domain>} -> http://127.0.0.1:${HOST_PORT}"
+  info "  Configuration: ${CONFIG_FILE} (restart with: docker restart ${CONTAINER_NAME})"
+  info "  Logs:          docker logs -f ${CONTAINER_NAME}"
+}
+
+docker_update() {
+  setup_docker
+  _current="$(docker_version)"
+  resolve_image
+  if [ "$_current" = "$VERSION" ]; then
+    ok "the ${CONTAINER_NAME} container already runs ${VERSION}"
+    return 0
+  fi
+  info "Updating the ${CONTAINER_NAME} container ${_current:-unknown} -> ${VERSION}"
+  HOST_PORT="$(docker_port)"
+  run_container
+}
+
+docker_uninstall() {
+  setup_docker
+  ask "Remove the ${CONTAINER_NAME} container?" n || { info "Aborted."; return 0; }
+  docker_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+  ok "container removed"
+  if [ "$PURGE" -eq 1 ] || { [ "$ASSUME_YES" -eq 0 ] && ask "Also delete the ${VOLUME_NAME} volume and ${CONFIG_DIR} (database, audit log, configuration)?" n; }; then
+    docker_cmd volume rm "$VOLUME_NAME" >/dev/null 2>&1 || true
+    setup_privileges /etc
+    as_root rm -rf "$CONFIG_DIR"
+    ok "volume and configuration deleted"
+  else
+    info "${C_DIM}Kept the ${VOLUME_NAME} volume and ${CONFIG_DIR}; pass --purge to delete them.${C_RESET}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Helm (Kubernetes)
+
+setup_helm() {
+  need helm
+  need kubectl
+  kubectl version --request-timeout=10s >/dev/null 2>&1 \
+    || die "kubectl cannot reach a cluster (check the current context: kubectl config current-context)"
+  info "${C_DIM}Kubernetes context: $(kubectl config current-context 2>/dev/null || printf 'unknown'), namespace: ${NAMESPACE}${C_RESET}"
+}
+
+helm_installed() {
+  command -v helm >/dev/null 2>&1 || return 1
+  [ -n "$(helm list -n "$NAMESPACE" --filter "^${RELEASE_NAME}\$" --short 2>/dev/null)" ]
+}
+
+helm_version() {
+  helm list -n "$NAMESPACE" --filter "^${RELEASE_NAME}\$" 2>/dev/null \
+    | awk 'NR > 1 { print $NF }' | head -n 1 | tr -d '[:space:]'
+}
+
+helm_healthy() {
+  kubectl exec -n "$NAMESPACE" "deploy/${RELEASE_NAME}" -- curl -fsS -o /dev/null http://127.0.0.1:8080/healthz >/dev/null 2>&1
+}
+
+resolve_chart() {
+  resolve_version
+  require_setup_token_release
+  CHART_VERSION="${VERSION#v}"
+  verify_oci_signature "${CHART_REPO}:${CHART_VERSION}" "Helm chart"
+}
+
+helm_install() {
+  setup_helm
+  resolve_chart
+  resolve_domain
+  case "$DOMAIN" in localhost|127.0.0.1) die "use the domain the cluster is reached at, not ${DOMAIN}" ;; esac
+  if [ -z "$INGRESS_CLASS" ] && has_tty && [ "$ASSUME_YES" -eq 0 ]; then
+    if ask "Create an ingress for ${DOMAIN}?" n; then
+      INGRESS_CLASS="$(ask_value "Ingress class (empty for the cluster default)" "")"
+      [ -n "$INGRESS_CLASS" ] || INGRESS_CLASS="-"
+    fi
+  fi
+  step "Installing the ${RELEASE_NAME} release in ${NAMESPACE}"
+  if [ -n "$INGRESS_CLASS" ]; then
+    _class=""
+    [ "$INGRESS_CLASS" != "-" ] && _class="$INGRESS_CLASS"
+    helm upgrade --install "$RELEASE_NAME" "$CHART_REF" --version "$CHART_VERSION" \
+      --namespace "$NAMESPACE" --create-namespace --wait --timeout 5m \
+      --set-string "domain=${DOMAIN}" \
+      --set ingress.enabled=true \
+      --set-string "ingress.className=${_class}" \
+      --set-string "ingress.hosts[0].host=${DOMAIN}" \
+      --set-string "ingress.hosts[0].paths[0].path=/" \
+      --set-string "ingress.hosts[0].paths[0].pathType=Prefix" \
+      || die "helm install failed"
+  else
+    helm upgrade --install "$RELEASE_NAME" "$CHART_REF" --version "$CHART_VERSION" \
+      --namespace "$NAMESPACE" --create-namespace --wait --timeout 5m \
+      --set-string "domain=${DOMAIN}" \
+      || die "helm install failed"
+  fi
+  ok "${RELEASE_NAME} ${VERSION} installed in ${NAMESPACE}"
+  wait_for "the pod" helm_healthy || warn "the pod is not answering yet; check: kubectl logs -n ${NAMESPACE} deploy/${RELEASE_NAME}"
+  print_setup_token helm
+  info "${C_BOLD}Next steps${C_RESET}"
+  if [ -z "$INGRESS_CLASS" ]; then
+    info "  Route ${PUBLIC_URL} (with TLS) to the service ${RELEASE_NAME}.${NAMESPACE}, or try it with:"
+    info "    kubectl port-forward -n ${NAMESPACE} svc/${RELEASE_NAME} 8080:80"
+  else
+    info "  Add TLS to the ingress (ingress.tls) if your controller does not terminate it already."
+  fi
+  info "  Change values with: helm upgrade ${RELEASE_NAME} ${CHART_REF} -n ${NAMESPACE} --reuse-values --set ..."
+}
+
+helm_update() {
+  setup_helm
+  _current="$(helm_version)"
+  resolve_chart
+  if [ "$_current" = "$VERSION" ]; then
+    ok "the ${RELEASE_NAME} release already runs ${VERSION}"
+    return 0
+  fi
+  info "Updating the ${RELEASE_NAME} release ${_current:-unknown} -> ${VERSION}"
+  # New chart defaults (the image digest above all) and the values set at install.
+  helm upgrade "$RELEASE_NAME" "$CHART_REF" --version "$CHART_VERSION" \
+    --namespace "$NAMESPACE" --reset-then-reuse-values --wait --timeout 5m \
+    || die "helm upgrade failed (it needs Helm 3.14 or newer for --reset-then-reuse-values)"
+  ok "${RELEASE_NAME} updated to ${VERSION}"
+}
+
+helm_uninstall() {
+  setup_helm
+  ask "Uninstall the ${RELEASE_NAME} release from ${NAMESPACE}?" n || { info "Aborted."; return 0; }
+  helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait || die "helm uninstall failed"
+  ok "release removed"
+  if [ "$PURGE" -eq 1 ] || { [ "$ASSUME_YES" -eq 0 ] && ask "Also delete its volume (database, audit log)?" n; }; then
+    kubectl delete pvc -n "$NAMESPACE" "$RELEASE_NAME" --ignore-not-found >/dev/null
+    ok "volume deleted"
+  else
+    info "${C_DIM}Kept the ${RELEASE_NAME} volume in ${NAMESPACE}; pass --purge to delete it.${C_RESET}"
+  fi
 }
 
 # ---------------------------------------------------------------------------
 # Actions
 
 do_install() {
+  case "$METHOD" in
+    docker)
+      if [ "${1:-}" != "force" ] && docker_installed; then
+        info "Installed: the ${CONTAINER_NAME} container ($(docker_version))."
+        info "Use 'update' to move to the latest release or 'reinstall' to recreate it."
+        return 0
+      fi
+      docker_install
+      return ;;
+    helm)
+      if [ "${1:-}" != "force" ] && helm_installed; then
+        info "Installed: the ${RELEASE_NAME} release in ${NAMESPACE} ($(helm_version))."
+        info "Use 'update' to move to the latest release or 'reinstall' to install it again."
+        return 0
+      fi
+      helm_install
+      return ;;
+  esac
   _current="$(installed_version)"
   if [ -n "$_current" ] && [ "${1:-}" != "force" ]; then
     info "Installed: $(installed_label "$_current")."
@@ -580,10 +1105,17 @@ do_install() {
   finish_migration
   setup_service
   restart_service_if_running
+  start_fresh_service
   next_steps
 }
 
 do_update() {
+  case "$METHOD" in
+    docker) docker_installed || { info "No ${CONTAINER_NAME} container; installing it."; docker_install; return; }
+      docker_update; return ;;
+    helm) helm_installed || { info "No ${RELEASE_NAME} release in ${NAMESPACE}; installing it."; helm_install; return; }
+      helm_update; return ;;
+  esac
   _current="$(installed_version)"
   if [ -z "$_current" ]; then
     info "deploymatic is not installed in ${BIN_PATH}; installing it."
@@ -601,7 +1133,23 @@ do_update() {
   restart_service_if_running
 }
 
+do_setup_token() {
+  case "$METHOD" in
+    docker) setup_docker; docker_installed || die "no ${CONTAINER_NAME} container" ;;
+    helm) setup_helm; helm_installed || die "no ${RELEASE_NAME} release in ${NAMESPACE}" ;;
+    *) [ -x "$BIN_PATH" ] || die "deploymatic is not installed in ${BIN_PATH}"
+       [ -f "$CONFIG_FILE" ] || die "no ${CONFIG_FILE}; run: ${BIN_NAME} setup-token <config.yaml>" ;;
+  esac
+  print_setup_token "$METHOD"
+}
+
 do_uninstall() {
+  case "$METHOD" in
+    docker) docker_installed || { info "No ${CONTAINER_NAME} container; nothing to do."; return 0; }
+      docker_uninstall; return ;;
+    helm) helm_installed || { info "No ${RELEASE_NAME} release in ${NAMESPACE}; nothing to do."; return 0; }
+      helm_uninstall; return ;;
+  esac
   _current="$(installed_version)"
   if [ -z "$_current" ] && ! service_installed; then
     info "deploymatic is not installed in ${BIN_PATH}; nothing to do."
@@ -658,23 +1206,57 @@ do_uninstall() {
   ok "deploymatic uninstalled"
 }
 
+# Picks the install method: the one given, else the one already installed, else
+# asks (binary without a terminal).
+choose_method() {
+  [ -n "$METHOD" ] && return 0
+  if [ -n "$(installed_version)" ]; then METHOD="binary"
+  elif docker_installed; then METHOD="docker"
+  elif helm_installed; then METHOD="helm"
+  elif [ "${1:-}" = "ask" ] && [ "$ASSUME_YES" -eq 0 ] && has_tty; then
+    info ""
+    info "Install DeployMatic as:"
+    info "  1) Binary (optionally a systemd service)"
+    info "  2) Docker container"
+    info "  3) Kubernetes, with Helm"
+    printf 'Choose an option [1]: ' >&2
+    read -r _m </dev/tty || _m=""
+    case "${_m:-1}" in
+      1|b|binary) METHOD="binary" ;;
+      2|d|docker) METHOD="docker" ;;
+      3|h|helm|k|kubernetes) METHOD="helm" ;;
+      *) die "unknown option: ${_m}" ;;
+    esac
+  else
+    METHOD="binary"
+  fi
+}
+
+describe_install() {
+  if [ -n "$(installed_version)" ]; then
+    info "Installed: $(installed_label "$(installed_version)")"
+  elif docker_installed; then
+    info "Installed: the ${CONTAINER_NAME} Docker container ($(docker_version))"
+  elif [ "$METHOD" = "helm" ] && helm_installed; then
+    info "Installed: the ${RELEASE_NAME} Helm release in ${NAMESPACE} ($(helm_version))"
+  else
+    info "DeployMatic is not installed"
+    return 1
+  fi
+}
+
 menu() {
-  _current="$(installed_version)"
   info ""
   info "${C_BOLD}DeployMatic setup${C_RESET}"
-  if [ -n "$_current" ]; then
-    info "Installed: $(installed_label "$_current")"
-  else
-    info "deploymatic is not installed (target: ${BIN_PATH})"
-  fi
+  if describe_install; then _def="3"; else _def="1"; fi
   info ""
   info "  1) Install"
   info "  2) Reinstall"
   info "  3) Update to the latest release"
   info "  4) Uninstall"
+  info "  5) Generate a setup token (first-boot setup page)"
   info "  q) Quit"
   info ""
-  if [ -n "$_current" ]; then _def="3"; else _def="1"; fi
   printf 'Choose an option [%s]: ' "$_def" >&2
   read -r _choice </dev/tty || _choice="q"
   [ -n "$_choice" ] || _choice="$_def"
@@ -683,6 +1265,7 @@ menu() {
     2|r|reinstall) ACTION="reinstall" ;;
     3|u|update) ACTION="update" ;;
     4|uninstall) ACTION="uninstall" ;;
+    5|t|token|setup-token) ACTION="setup-token" ;;
     q|Q|quit|exit) info "Bye."; exit 0 ;;
     *) die "unknown option: ${_choice}" ;;
   esac
@@ -700,7 +1283,7 @@ need mktemp
 if [ -z "$ACTION" ]; then
   if [ "$ASSUME_YES" -eq 0 ] && has_tty; then
     menu
-  elif [ -n "$(installed_version)" ]; then
+  elif describe_install 2>/dev/null; then
     ACTION="update"
   else
     ACTION="install"
@@ -708,8 +1291,14 @@ if [ -z "$ACTION" ]; then
 fi
 
 case "$ACTION" in
+  install|reinstall) choose_method ask ;;
+  *) choose_method ;;
+esac
+
+case "$ACTION" in
   install) do_install ;;
   reinstall) do_install force ;;
   update) do_update ;;
   uninstall) do_uninstall ;;
+  setup-token) do_setup_token ;;
 esac

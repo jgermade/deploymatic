@@ -37,8 +37,13 @@ pub struct Config {
     /// Optional credentials for private OCI registries, keyed by registry `host[:port]`.
     #[serde(default)]
     pub registries: BTreeMap<String, RegistryAuthConfig>,
-    /// Trusted OIDC issuers, referenced by name from allow rules.
+    /// Trusted OIDC issuers, referenced by name from allow rules. May be empty: a
+    /// fresh install starts with none and adds them later.
+    #[serde(default)]
     pub issuers: BTreeMap<Name, Issuer>,
+    /// Projects defined in YAML. May be empty: projects can also be managed from the
+    /// admin panel (stored in SQLite).
+    #[serde(default)]
     pub projects: BTreeMap<Name, Project>,
 }
 

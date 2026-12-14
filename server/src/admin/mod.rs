@@ -74,8 +74,9 @@ pub(crate) struct AdminState {
 }
 
 struct SetupState {
-    /// Non-`None` while the server is in first-boot setup mode (no `owner` in SQLite).
-    token: Option<String>,
+    /// `true` while the server is in first-boot setup mode (no `owner` in SQLite).
+    /// The setup token itself lives in SQLite (see [`crate::setup`]).
+    active: bool,
     /// Pending SMTP + owner email waiting for 6-digit OTP verification.
     pending: Option<PendingSetup>,
 }
@@ -122,35 +123,18 @@ impl AdminState {
             .rp_name("DeployMatic")
             .build()
             .map_err(|e| format!("cannot build WebAuthn engine: {e}"))?;
-        let token = if has_owner {
-            None
-        } else {
-            Some(random_token_b64url(24))
-        };
         Ok(Self {
             webauthn,
             challenges: Mutex::new(HashMap::new()),
             setup: Mutex::new(SetupState {
-                token,
+                active: !has_owner,
                 pending: None,
             }),
         })
     }
 
-    pub(crate) fn setup_token(&self) -> Option<String> {
-        self.setup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .token
-            .clone()
-    }
-
     pub(crate) fn is_setup_mode(&self) -> bool {
-        self.setup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .token
-            .is_some()
+        self.setup.lock().unwrap_or_else(|e| e.into_inner()).active
     }
 
     fn insert_challenge(
@@ -431,6 +415,24 @@ fn build_session_cookie(token: &str, ttl_secs: u64, is_https: bool) -> String {
 fn clear_session_cookie(is_https: bool) -> String {
     let secure = if is_https { "; Secure" } else { "" };
     format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure}")
+}
+
+pub(crate) const INVALID_SETUP_TOKEN: &str = "Invalid or expired setup token. Generate a new one \
+     in a terminal on the server with `deploymatic setup-token <config.yaml>`.";
+
+/// Whether `candidate` is the current setup token stored in SQLite.
+pub(crate) async fn setup_token_ok<B: Backends>(app: &App<B>, candidate: String) -> bool {
+    let now_secs = now();
+    match app
+        .with_store(move |s| crate::setup::verify_setup_token(s, &candidate, now_secs))
+        .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read the setup token");
+            false
+        }
+    }
 }
 
 fn is_setup_mode<B: Backends>(app: &App<B>) -> bool {
@@ -772,9 +774,9 @@ async fn setup_start<B: Backends>(
     let Some(admin_state) = app.admin.as_ref() else {
         return with_security_headers((StatusCode::NOT_FOUND, "not found").into_response());
     };
-    let Some(expected_token) = admin_state.setup_token() else {
+    if !admin_state.is_setup_mode() {
         return with_security_headers(Redirect::to("/").into_response());
-    };
+    }
     if let Err(retry) = app
         .rate_limiter
         .check("setup:start", app.rate_limits.setup_start)
@@ -782,9 +784,9 @@ async fn setup_start<B: Backends>(
         tracing::warn!("setup_start rate limit exceeded");
         return too_many_requests_response(retry);
     }
-    if !constant_time_eq(form.setup_token.trim(), &expected_token) {
+    if !setup_token_ok(&app, form.setup_token.clone()).await {
         tracing::warn!("invalid setup token submitted");
-        return redirect_with_query("/setup", "err", "Invalid setup token.");
+        return redirect_with_query("/setup", "err", INVALID_SETUP_TOKEN);
     }
 
     let owner_email = normalize_email(&form.owner_email);
@@ -835,7 +837,7 @@ async fn setup_start<B: Backends>(
     let now_secs = now();
     {
         let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.token.is_none() {
+        if !guard.active {
             return with_security_headers(Redirect::to("/").into_response());
         }
         guard.pending = Some(PendingSetup {
@@ -883,7 +885,7 @@ async fn setup_verify<B: Backends>(
     let now_secs = now();
     let verified = {
         let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.token.is_none() {
+        if !guard.active {
             return with_security_headers(Redirect::to("/").into_response());
         }
         let Some(pending) = guard.pending.as_mut() else {
@@ -926,7 +928,7 @@ async fn setup_verify<B: Backends>(
         Ok(()) => {}
         Err(StoreError::SetupAlreadyCompleted) => {
             let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-            guard.token = None;
+            guard.active = false;
             guard.pending = None;
             return with_security_headers(Redirect::to("/login").into_response());
         }
@@ -938,7 +940,7 @@ async fn setup_verify<B: Backends>(
 
     {
         let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        guard.token = None;
+        guard.active = false;
         guard.pending = None;
     }
 
