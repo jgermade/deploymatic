@@ -39,12 +39,13 @@ make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit i
 ```
 
 On first boot (when `.tmp/deploymatic.db` has no `owner` yet), deploymatic starts in
-**setup mode**. Generate a one-time setup token in another terminal with
-`make setup-token` (it runs `deploymatic setup-token examples/local.yaml`). Open
-`http://localhost:8787` (redirects to `/setup`), paste the token, enter your
-owner email (SMTP is pre-filled for Mailpit), and confirm with the 6-digit OTP
-code captured in the Mailpit web UI at `http://127.0.0.1:8025`. Use
-`make clean-tmp` to reset `.tmp/deploymatic.db` and re-run setup.
+**setup mode** and `make up` prints a one-time setup token (valid for one hour; run
+`make setup-token` for a new one). Open `http://localhost:8787` (redirects to
+`/setup`) and paste the token: the owner email (`owner@example.com`) and the SMTP
+settings for Mailpit (`127.0.0.1:1025`, no TLS) are pre-filled from
+`examples/local.yaml`. Confirm with the 6-digit code captured in the Mailpit web UI at
+`http://127.0.0.1:8025`. Use `make clean-tmp` to reset `.tmp/deploymatic.db` and re-run
+setup.
 
 ## Targets
 
