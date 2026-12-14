@@ -94,7 +94,12 @@ DeployMatic in one of three ways (`--method`):
   (`--restart unless-stopped`, port `127.0.0.1:8080` or `--port`), with the
   configuration in `/etc/deploymatic` and the data in the `deploymatic-data` volume.
 - **helm**: the release's signed chart in the current `kubectl` context
-  (`--namespace`, default `deploymatic`; `--ingress-class` adds an ingress).
+  (`--namespace`, default `deploymatic`). It offers an ingress for the domain (the
+  cluster's default IngressClass is detected) and finds its certificate: a TLS Secret
+  in the namespace that covers the domain (wildcards included), else a cert-manager
+  ClusterIssuer, else a Traefik ACME resolver; or pass `--tls-secret`, `--tls-issuer`,
+  `--tls-certresolver` or `--no-tls`. Without one, the ingress controller serves its
+  self-signed default certificate.
 
 A new install asks for the **domain** the admin panel is reached at
 (`--domain deploy.example.com`; `localhost` for a local trial), writes a configuration
