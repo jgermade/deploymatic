@@ -24,6 +24,8 @@
 #   --tls-issuer NAME  helm ingress: certificate from this cert-manager ClusterIssuer
 #   --tls-secret NAME  helm ingress: certificate from this TLS Secret (NS/NAME copies it from NS)
 #   --tls-certresolver NAME  helm ingress: certificate from this Traefik ACME resolver
+#   --letsencrypt      helm ingress: install cert-manager and a Let's Encrypt ClusterIssuer
+#   --acme-email EMAIL with --letsencrypt: email for Let's Encrypt expiry notices (optional)
 #   --no-tls           helm ingress: no certificate (TLS terminated in front of the cluster)
 #   --purge            on uninstall, also delete the configuration and data
 #   --require-signature  refuse to install unless cosign verified the release signature
@@ -67,6 +69,11 @@ INGRESS_CLASS=""
 # (Traefik ACME) or none; TLS_VALUE names the issuer, Secret or resolver.
 TLS_MODE=""
 TLS_VALUE=""
+ACME_EMAIL=""
+# cert-manager installed by --letsencrypt (pinned; published signed by the project).
+CERT_MANAGER_CHART="oci://quay.io/jetstack/charts/cert-manager"
+CERT_MANAGER_VERSION="v1.21.3"
+LETSENCRYPT_ISSUER="letsencrypt-prod"
 ACTION=""
 ASSUME_YES=0
 SERVICE_MODE="ask"
@@ -122,6 +129,8 @@ Options:
   --tls-issuer NAME  helm ingress: certificate from this cert-manager ClusterIssuer
   --tls-secret NAME  helm ingress: certificate from this TLS Secret (NS/NAME copies it from NS)
   --tls-certresolver NAME  helm ingress: certificate from this Traefik ACME resolver
+  --letsencrypt      helm ingress: install cert-manager and a Let's Encrypt ClusterIssuer
+  --acme-email EMAIL with --letsencrypt: email for Let's Encrypt expiry notices (optional)
   --no-tls           helm ingress: no certificate (TLS terminated in front of the cluster)
   --purge            on uninstall, also delete the configuration and data
   --require-signature  refuse to install unless cosign verified the release signature
@@ -191,8 +200,13 @@ while [ $# -gt 0 ]; do
       [ -z "$TLS_MODE" ] || die "only one of --tls-issuer, --tls-secret, --tls-certresolver, --no-tls"
       TLS_MODE="${1#--tls-}"; TLS_MODE="${TLS_MODE%-name}"; TLS_VALUE="$2"; shift ;;
     --no-tls)
-      [ -z "$TLS_MODE" ] || die "only one of --tls-issuer, --tls-secret, --tls-certresolver, --no-tls"
+      [ -z "$TLS_MODE" ] || die "only one of --tls-issuer, --tls-secret, --tls-certresolver, --letsencrypt, --no-tls"
       TLS_MODE="none" ;;
+    --letsencrypt)
+      [ -z "$TLS_MODE" ] || die "only one of --tls-issuer, --tls-secret, --tls-certresolver, --letsencrypt, --no-tls"
+      TLS_MODE="letsencrypt" ;;
+    --acme-email) [ $# -ge 2 ] || die "--acme-email needs a value"; ACME_EMAIL="$2"; shift ;;
+    --acme-email=*) ACME_EMAIL="${1#*=}" ;;
     --version) [ $# -ge 2 ] || die "--version needs a value"; VERSION="$2"; shift ;;
     --version=*) VERSION="${1#*=}" ;;
     --prefix) [ $# -ge 2 ] || die "--prefix needs a value"; PREFIX="$2"; shift ;;
@@ -224,6 +238,10 @@ printf '%s' "$HOST_PORT" | grep -Eq '^[0-9]{1,5}$' && [ "$HOST_PORT" -ge 1 ] && 
 # A Kubernetes namespace name (RFC 1123 label).
 printf '%s' "$NAMESPACE" | grep -Eq '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$' \
   || die "invalid --namespace: ${NAMESPACE}"
+if [ -n "$ACME_EMAIL" ]; then
+  printf '%s' "$ACME_EMAIL" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' \
+    || die "invalid --acme-email: ${ACME_EMAIL}"
+fi
 if [ -n "$TLS_VALUE" ]; then
   printf '%s' "$TLS_VALUE" | grep -Eq '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
     || die "invalid TLS name: ${TLS_VALUE}"
@@ -1123,6 +1141,70 @@ detect_traefik_resolver() {
   ' | head -n 1
 }
 
+# Installs cert-manager (unless it is there) and a Let's Encrypt ClusterIssuer that
+# answers HTTP-01 challenges through the ingress class in use, then switches the
+# ingress to that issuer. Needs $DOMAIN to resolve to the cluster and port 80 to be
+# reachable from the Internet.
+setup_letsencrypt() {
+  _class="$INGRESS_CLASS"
+  [ "$_class" = "-" ] && _class="$(detect_ingress_class)"
+  [ -n "$_class" ] || die "Let's Encrypt needs an ingress class: pass --ingress-class"
+  if [ -z "$ACME_EMAIL" ] && has_tty && [ "$ASSUME_YES" -eq 0 ]; then
+    ACME_EMAIL="$(ask_value "Email for Let's Encrypt expiry notices (optional)" "")"
+    if [ -n "$ACME_EMAIL" ]; then
+      printf '%s' "$ACME_EMAIL" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' \
+        || die "invalid email: ${ACME_EMAIL}"
+    fi
+  fi
+
+  if kubectl get crd clusterissuers.cert-manager.io >/dev/null 2>&1; then
+    info "${C_DIM}cert-manager is already installed${C_RESET}"
+  else
+    ask "Install cert-manager ${CERT_MANAGER_VERSION} in the cluster (namespace cert-manager)?" y \
+      || die "no certificate source; rerun with --tls-issuer, --tls-secret, --tls-certresolver or --no-tls"
+    step "Installing cert-manager ${CERT_MANAGER_VERSION}"
+    helm upgrade --install cert-manager "$CERT_MANAGER_CHART" --version "$CERT_MANAGER_VERSION" \
+      --namespace cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m \
+      || die "cert-manager install failed"
+    ok "cert-manager installed"
+  fi
+
+  step "Creating the ClusterIssuer ${LETSENCRYPT_ISSUER} (HTTP-01 through ${_class})"
+  _email_line=""
+  [ -n "$ACME_EMAIL" ] && _email_line="    email: ${ACME_EMAIL}"
+  # The webhook may take a moment to accept resources right after the install.
+  _i=0
+  until kubectl apply -f - >/dev/null 2>"${TMP_DIR:-/tmp}/issuer.log" <<EOF_ISSUER
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ${LETSENCRYPT_ISSUER}
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+${_email_line}
+    privateKeySecretRef:
+      name: ${LETSENCRYPT_ISSUER}-account
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: ${_class}
+EOF_ISSUER
+  do
+    _i=$((_i + 1))
+    if [ "$_i" -ge 12 ]; then
+      sed 's/^/  /' "${TMP_DIR:-/tmp}/issuer.log" >&2 || true
+      die "could not create the ClusterIssuer ${LETSENCRYPT_ISSUER}"
+    fi
+    sleep 5
+  done
+  kubectl wait --for=condition=Ready "clusterissuer/${LETSENCRYPT_ISSUER}" --timeout=120s >/dev/null 2>&1 \
+    || warn "the ClusterIssuer ${LETSENCRYPT_ISSUER} is not ready yet; check: kubectl describe clusterissuer ${LETSENCRYPT_ISSUER}"
+  ok "ClusterIssuer ${LETSENCRYPT_ISSUER} ready"
+  TLS_MODE="issuer"
+  TLS_VALUE="$LETSENCRYPT_ISSUER"
+}
+
 # Picks how the ingress gets its certificate, unless --tls-* / --no-tls said it:
 # an existing Secret for the domain, else cert-manager, else a Traefik resolver.
 choose_ingress_tls() {
@@ -1148,20 +1230,22 @@ choose_ingress_tls() {
     warn "found no TLS Secret for ${DOMAIN} in ${NAMESPACE}, no cert-manager ClusterIssuer and no Traefik ACME resolver"
   fi
   if ! has_tty || [ "$ASSUME_YES" -eq 1 ]; then
-    die "the ingress needs a certificate: pass --tls-issuer, --tls-secret, --tls-certresolver or --no-tls"
+    die "the ingress needs a certificate: pass --letsencrypt, --tls-issuer, --tls-secret, --tls-certresolver or --no-tls"
   fi
   info "Where does the certificate for ${DOMAIN} come from?"
   info "  1) A cert-manager ClusterIssuer"
   info "  2) An existing TLS Secret (in ${NAMESPACE}, or copied from another namespace)"
   info "  3) A Traefik ACME certificate resolver"
   info "  4) None: TLS is terminated in front of the cluster"
-  printf 'Choose an option [4]: ' >&2
+  info "  5) I have none: get one from Let's Encrypt (installs cert-manager in the cluster)"
+  printf 'Choose an option [5]: ' >&2
   read -r _t </dev/tty || _t=""
-  case "${_t:-4}" in
+  case "${_t:-5}" in
     1) TLS_MODE="issuer"; TLS_VALUE="$(ask_value "ClusterIssuer" "")" ;;
     2) TLS_MODE="secret"; TLS_VALUE="$(ask_value "TLS Secret (name, or namespace/name to copy it)" "")" ;;
     3) TLS_MODE="certresolver"; TLS_VALUE="$(ask_value "Traefik certificate resolver" "")" ;;
     4) TLS_MODE="none"; return 0 ;;
+    5) TLS_MODE="letsencrypt"; return 0 ;;
     *) die "unknown option: ${_t}" ;;
   esac
   printf '%s' "$TLS_VALUE" | grep -Eq '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
@@ -1185,6 +1269,7 @@ helm_install() {
     fi
   fi
   [ -n "$INGRESS_CLASS" ] && choose_ingress_tls
+  [ "$TLS_MODE" = "letsencrypt" ] && { [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"; setup_letsencrypt; }
 
   set -- upgrade --install "$RELEASE_NAME" "$CHART_REF" --version "$CHART_VERSION" \
     --namespace "$NAMESPACE" --create-namespace --wait --timeout 5m \
@@ -1230,7 +1315,8 @@ helm_install() {
     info "    kubectl port-forward -n ${NAMESPACE} svc/${RELEASE_NAME} 8080:80"
   else
     case "$TLS_MODE" in
-      issuer) info "  cert-manager issues ${RELEASE_NAME}-tls; check: kubectl get certificate -n ${NAMESPACE}" ;;
+      issuer) info "  cert-manager issues ${RELEASE_NAME}-tls (usually within a minute); check READY with:"
+              info "    kubectl get certificate -n ${NAMESPACE}" ;;
       certresolver) info "  Traefik requests the certificate on the first HTTPS request (resolver ${TLS_VALUE})." ;;
       none) info "  The ingress has no certificate: terminate TLS for ${DOMAIN} in front of the cluster." ;;
     esac
