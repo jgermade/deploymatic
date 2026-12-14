@@ -1,0 +1,5 @@
+# Used by `helm lint` / `helm template` checks: what `setup.sh --method helm` installs,
+# a domain and nothing else (no projects: the server starts in setup mode).
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+domain: deploy.example.com

@@ -361,16 +361,9 @@ async fn setup_start<B: Backends>(
         return too_many_requests_json(retry);
     }
 
-    let token_ok = {
-        let guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .token
-            .as_deref()
-            .is_some_and(|expected| constant_time_eq(body.setup_token.trim(), expected))
-    };
-    if !token_ok {
+    if !super::setup_token_ok(&app, body.setup_token.clone()).await {
         tracing::warn!("setup start rejected: invalid setup token");
-        return json_error(StatusCode::FORBIDDEN, "Invalid setup token.");
+        return json_error(StatusCode::FORBIDDEN, super::INVALID_SETUP_TOKEN);
     }
 
     let owner_email = normalize_email(&body.owner_email);
@@ -427,7 +420,7 @@ async fn setup_start<B: Backends>(
     let now_secs = now();
     {
         let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.token.is_none() {
+        if !guard.active {
             return json_error(StatusCode::CONFLICT, "initial setup is already complete");
         }
         guard.pending = Some(PendingSetup {
@@ -515,7 +508,7 @@ async fn setup_verify<B: Backends>(
 
     {
         let mut guard = admin_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-        guard.token = None;
+        guard.active = false;
         guard.pending = None;
     }
 

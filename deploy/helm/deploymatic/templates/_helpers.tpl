@@ -55,11 +55,16 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* deploymatic.yaml: chart defaults for `server`, overridden by `config`. */}}
 {{- define "deploymatic.config" -}}
 {{- $cfg := deepCopy (default (dict) .Values.config) }}
-{{- if not $cfg.issuers }}
-{{- fail "config.issuers is required (or set existingConfigSecret)" }}
+{{- $admin := deepCopy (default (dict) $cfg.admin) }}
+{{- if and .Values.domain (not $admin.public_url) }}
+{{- $_ := set $admin "public_url" (printf "https://%s" .Values.domain) }}
 {{- end }}
-{{- if not $cfg.projects }}
-{{- fail "config.projects needs at least one project (or set existingConfigSecret)" }}
+{{- if not $admin.public_url }}
+{{- fail "set domain (or config.admin.public_url): the admin panel, and its first-boot setup page, need the public URL" }}
+{{- end }}
+{{- $_ := set $cfg "admin" $admin }}
+{{- if not $cfg.issuers }}
+{{- $_ := set $cfg "issuers" (dict "github" (dict "url" "https://token.actions.githubusercontent.com")) }}
 {{- end }}
 {{- $server := dict "listen" (printf "0.0.0.0:%d" (int .Values.containerPort)) "database" "/var/lib/deploymatic/deploymatic.db" "cosign_binary" "/usr/local/bin/cosign" }}
 {{- $_ := set $cfg "server" (mergeOverwrite $server (default (dict) $cfg.server)) }}

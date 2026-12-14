@@ -413,6 +413,10 @@ fn with_role(
     })
 }
 
+/// `admin_settings` key holding the hash and expiry of the first-boot setup token
+/// (`<sha256 hex>:<expires_at>`). Removed when initial setup completes.
+pub const SETUP_TOKEN_SETTING: &str = "setup_token";
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -1126,6 +1130,10 @@ impl Store {
              VALUES ('smtp', ?1, ?2)",
             params![smtp_json, now],
         )?;
+        tx.execute(
+            "DELETE FROM admin_settings WHERE key = ?1",
+            params![SETUP_TOKEN_SETTING],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1141,6 +1149,13 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    pub fn delete_admin_setting(&self, key: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM admin_settings WHERE key = ?1", params![key])?
+            > 0)
     }
 
     pub fn set_admin_setting(&self, key: &str, value: &str, now: i64) -> Result<(), StoreError> {

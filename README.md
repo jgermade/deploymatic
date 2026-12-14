@@ -39,7 +39,8 @@ make i up   # alias for `make install up`: checks Rust/tools, installs Mailpit i
 ```
 
 On first boot (when `.tmp/deploymatic.db` has no `owner` yet), deploymatic starts in
-**setup mode** and prints a one-time setup token in the terminal. Open
+**setup mode**. Generate a one-time setup token in another terminal with
+`make setup-token` (it runs `deploymatic setup-token examples/local.yaml`). Open
 `http://localhost:8787` (redirects to `/setup`), paste the token, enter your
 owner email (SMTP is pre-filled for Mailpit), and confirm with the 6-digit OTP
 code captured in the Mailpit web UI at `http://127.0.0.1:8025`. Use
@@ -82,11 +83,46 @@ curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh
 ```
 
 [`docs/setup.sh`](docs/setup.sh) offers to install, reinstall, update or uninstall
-`/usr/local/bin/deploymatic` (Linux x86_64/arm64, macOS Apple silicon). Every archive is
-checked against the release's `SHA256SUMS.txt`. Pass the action to skip the menu, e.g.
-`… | sh -s -- update`; see `sh setup.sh --help` for `--version`, `--prefix`,
-`--service` (systemd unit, user and `/etc/deploymatic`), `--purge`, `--require-signature`
-and `--yes`.
+DeployMatic in one of three ways (`--method`):
+
+- **binary** (default): `/usr/local/bin/deploymatic` (Linux x86_64/arm64, macOS Apple
+  silicon), optionally with a systemd service (`--service`: unit, user,
+  `/etc/deploymatic`, `/var/lib/deploymatic`). Every archive is checked against the
+  release's `SHA256SUMS.txt`.
+- **docker**: the release's signed image, by digest, as the `deploymatic` container
+  (`--restart unless-stopped`, port `127.0.0.1:8080` or `--port`), with the
+  configuration in `/etc/deploymatic` and the data in the `deploymatic-data` volume.
+- **helm**: the release's signed chart in the current `kubectl` context
+  (`--namespace`, default `deploymatic`; `--ingress-class` adds an ingress).
+
+A new install asks for the **domain** the admin panel is reached at
+(`--domain deploy.example.com`; `localhost` for a local trial), writes a configuration
+with the admin panel at `https://<domain>` and no projects yet, starts DeployMatic in
+setup mode and prints a one-time setup token (see below). Pass the action to skip the
+menu, e.g. `… | sh -s -- update`; see `sh setup.sh --help` for every option
+(`--version`, `--prefix`, `--purge`, `--require-signature`, `--yes`…). Docker and Helm
+installs need a release newer than v0.2.9.
+
+### First start: setup mode
+
+While no owner account exists, the admin panel only serves the setup page
+(`https://<domain>/setup`). It asks for:
+
+1. a **setup token** generated in a terminal on the server, valid for one hour (a new
+   one replaces the previous one; only its hash is stored in the database):
+
+   ```bash
+   sudo -u deploymatic deploymatic setup-token /etc/deploymatic/deploymatic.yaml    # binary + systemd
+   docker exec deploymatic deploymatic setup-token /etc/deploymatic/deploymatic.yaml # docker
+   kubectl exec -n deploymatic deploy/deploymatic -- deploymatic setup-token /etc/deploymatic/deploymatic.yaml # helm
+   ```
+
+   `setup.sh setup-token` runs the right one for the installed method.
+2. the **owner email** and the **SMTP settings**.
+
+DeployMatic then emails a 6-digit code to the owner using those SMTP settings. Entering
+it proves both the owner address and the SMTP configuration; only then are the owner
+and the SMTP settings saved, and the owner is signed in.
 
 `deploymatic --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`

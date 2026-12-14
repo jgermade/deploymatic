@@ -761,3 +761,31 @@ fn v5_database_migrates_and_stores_secrets() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn initial_setup_removes_the_setup_token() {
+    use deploymatic_store::SETUP_TOKEN_SETTING;
+
+    let store = store();
+    store
+        .set_admin_setting(SETUP_TOKEN_SETTING, "abc:123", 10)
+        .expect("set token");
+    store
+        .complete_initial_setup("owner@example.com", "{}", 11)
+        .expect("complete setup");
+    assert!(
+        store
+            .get_admin_setting(SETUP_TOKEN_SETTING)
+            .expect("get")
+            .is_none()
+    );
+}
+
+#[test]
+fn delete_admin_setting_reports_whether_it_existed() {
+    let store = store();
+    assert!(!store.delete_admin_setting("missing").expect("delete"));
+    store.set_admin_setting("k", "v", 1).expect("set");
+    assert!(store.delete_admin_setting("k").expect("delete"));
+    assert!(store.get_admin_setting("k").expect("get").is_none());
+}

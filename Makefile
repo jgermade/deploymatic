@@ -1,4 +1,4 @@
-.PHONY: i install up install-mailpit check clean-tmp
+.PHONY: i install up install-mailpit check clean-tmp setup-token
 
 CONFIG ?= examples/local.yaml
 MAILPIT_SMTP ?= 127.0.0.1:1025
@@ -181,6 +181,10 @@ check: web-build
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	cargo test
+
+# Print a one-time token for the setup page of the server started by `make up`.
+setup-token:
+	@cargo run -q -p deploymatic -- setup-token "$(CONFIG)"
 
 # Reset the local SQLite database used by `make up`.
 clean-tmp:

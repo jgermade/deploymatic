@@ -123,16 +123,10 @@ impl Config {
             check_github(&mut errors, "github", github);
         }
 
-        if self.issuers.is_empty() {
-            errors.push("issuers", "at least one issuer is required");
-        }
         for (name, issuer) in &self.issuers {
             check_issuer(&mut errors, &format!("issuers.{name}"), issuer);
         }
 
-        if self.projects.is_empty() {
-            errors.push("projects", "at least one project is required");
-        }
         let mut seen_gh_targets: HashSet<(String, String)> = HashSet::new();
         for (project_name, project) in &self.projects {
             let project_path = format!("projects.{project_name}");

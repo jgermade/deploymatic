@@ -11,6 +11,7 @@ mod notify;
 mod pipeline;
 mod ratelimit;
 mod runtime_overlay;
+pub mod setup;
 pub mod version;
 
 use std::collections::HashMap;
@@ -317,9 +318,16 @@ impl<B: Backends> App<B> {
         Ok(())
     }
 
-    /// Returns the one-time setup token when the admin panel is in first-boot setup mode.
-    pub fn setup_token(&self) -> Option<String> {
-        self.admin.as_ref().and_then(admin::AdminState::setup_token)
+    /// Whether the admin panel is in first-boot setup mode (no `owner` exists yet).
+    pub fn is_setup_mode(&self) -> bool {
+        self.admin
+            .as_ref()
+            .is_some_and(admin::AdminState::is_setup_mode)
+    }
+
+    /// Generates a one-time setup token, as `deploymatic setup-token` does.
+    pub fn issue_setup_token(&self) -> Result<String, setup::SetupTokenError> {
+        setup::issue_setup_token(&self.store, now())
     }
 
     /// Enables `POST /v1/webhooks/github` using the given HMAC-SHA256 shared secret.

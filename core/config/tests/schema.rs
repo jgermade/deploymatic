@@ -662,3 +662,43 @@ fn kubernetes_and_helm_target_validation() {
         ]
     );
 }
+
+/// What `setup.sh` writes for a fresh install: no projects yet, so the server starts
+/// in setup mode and projects are added from the admin panel.
+#[test]
+fn fresh_install_config_without_projects_is_valid() {
+    let config = Config::from_yaml(
+        r#"
+server:
+  listen: 0.0.0.0:8080
+  database: /var/lib/deploymatic/deploymatic.db
+  cosign_binary: /usr/local/bin/cosign
+admin:
+  public_url: https://deploy.example.com
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+"#,
+    )
+    .expect("config without projects is valid");
+    assert!(config.projects.is_empty());
+    assert_eq!(
+        config.admin.expect("admin").public_url,
+        "https://deploy.example.com"
+    );
+}
+
+#[test]
+fn config_without_issuers_or_projects_is_valid() {
+    let config = Config::from_yaml(
+        r#"
+server:
+  listen: 127.0.0.1:8080
+  database: /var/lib/deploymatic/deploymatic.db
+  cosign_binary: /usr/local/bin/cosign
+"#,
+    )
+    .expect("config without issuers or projects is valid");
+    assert!(config.issuers.is_empty());
+    assert!(config.projects.is_empty());
+}
