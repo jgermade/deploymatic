@@ -134,10 +134,12 @@ up: web-build
 	RUN_CONFIG="$(CONFIG)"; \
 	PUBLIC_URL="http://localhost:$$LOCAL_PORT"; \
 	GATE_PID=""; \
+	SERVER_PID=""; \
 	echo "Starting Mailpit (SMTP $(MAILPIT_SMTP), UI http://$(MAILPIT_UI))..."; \
 	"$$MAILPIT_BIN" --smtp "$(MAILPIT_SMTP)" --listen "$(MAILPIT_UI)" --quiet & \
 	MAILPIT_PID=$$!; \
 	cleanup() { \
+		if [ -n "$$SERVER_PID" ]; then kill "$$SERVER_PID" 2>/dev/null || true; wait "$$SERVER_PID" 2>/dev/null || true; fi; \
 		if [ -n "$$GATE_PID" ]; then kill "$$GATE_PID" 2>/dev/null || true; wait "$$GATE_PID" 2>/dev/null || true; fi; \
 		kill "$$MAILPIT_PID" 2>/dev/null || true; \
 		wait "$$MAILPIT_PID" 2>/dev/null || true; \
@@ -173,8 +175,32 @@ up: web-build
 			exit 1; \
 		fi; \
 	fi; \
+	cargo build -q -p deploymatic || exit 1; \
 	echo "Starting deploymatic (Admin panel: $$PUBLIC_URL)..."; \
-	cargo run -p deploymatic -- serve "$$RUN_CONFIG"
+	./target/debug/deploymatic serve "$$RUN_CONFIG" & \
+	SERVER_PID=$$!; \
+	i=0; \
+	until curl -fsS -o /dev/null "http://127.0.0.1:$$LOCAL_PORT/healthz" 2>/dev/null; do \
+		i=$$((i + 1)); \
+		if [ "$$i" -ge 60 ] || ! kill -0 "$$SERVER_PID" 2>/dev/null; then \
+			echo "error: deploymatic did not start (see the log above)."; exit 1; \
+		fi; \
+		sleep 0.5; \
+	done; \
+	if TOKEN="$$(./target/debug/deploymatic setup-token "$$RUN_CONFIG" 2>/dev/null)"; then \
+		echo ""; \
+		echo "============================================================"; \
+		echo "SETUP MODE: no owner yet (setup token valid for 1 hour)"; \
+		echo "  Open:   $$PUBLIC_URL/setup"; \
+		echo "  Token:  $$TOKEN"; \
+		echo "  SMTP is pre-filled for Mailpit; read the code at http://$(MAILPIT_UI)"; \
+		echo "  New token: make setup-token"; \
+		echo "============================================================"; \
+		echo ""; \
+	else \
+		echo "Setup already done: sign in at $$PUBLIC_URL (make clean-tmp to start over)."; \
+	fi; \
+	wait "$$SERVER_PID"
 
 # Run local verification commands from STACK.md.
 check: web-build

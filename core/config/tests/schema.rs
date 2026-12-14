@@ -64,7 +64,12 @@ fn example_config_is_valid() {
     assert!(!app.artifact.version_pattern.is_match("latest"));
 
     let local = Config::from_yaml(LOCAL_EXAMPLE).expect("local example config is valid");
-    assert!(local.admin.is_some());
+    // `make up` pre-fills the setup page for Mailpit (SMTP on 127.0.0.1:1025, no TLS).
+    let admin = local.admin.expect("admin");
+    assert_eq!(admin.emails, ["owner@example.com"]);
+    let smtp = admin.smtp.expect("smtp");
+    assert_eq!((smtp.host.as_str(), smtp.port), ("127.0.0.1", 1025));
+    assert_eq!(smtp.tls, deploymatic_config::SmtpTls::None);
 }
 
 #[test]
