@@ -22,7 +22,7 @@
 #   --namespace NS     helm: namespace (default deploymatic)
 #   --ingress-class C  helm: create an ingress for DOMAIN with this class ("-" for the default)
 #   --tls-issuer NAME  helm ingress: certificate from this cert-manager ClusterIssuer
-#   --tls-secret NAME  helm ingress: certificate from this existing TLS Secret
+#   --tls-secret NAME  helm ingress: certificate from this TLS Secret (NS/NAME copies it from NS)
 #   --tls-certresolver NAME  helm ingress: certificate from this Traefik ACME resolver
 #   --no-tls           helm ingress: no certificate (TLS terminated in front of the cluster)
 #   --purge            on uninstall, also delete the configuration and data
@@ -120,7 +120,7 @@ Options:
   --namespace NS     helm: namespace (default deploymatic)
   --ingress-class C  helm: create an ingress for DOMAIN with this class ("-" for the default)
   --tls-issuer NAME  helm ingress: certificate from this cert-manager ClusterIssuer
-  --tls-secret NAME  helm ingress: certificate from this existing TLS Secret
+  --tls-secret NAME  helm ingress: certificate from this TLS Secret (NS/NAME copies it from NS)
   --tls-certresolver NAME  helm ingress: certificate from this Traefik ACME resolver
   --no-tls           helm ingress: no certificate (TLS terminated in front of the cluster)
   --purge            on uninstall, also delete the configuration and data
@@ -225,7 +225,7 @@ printf '%s' "$HOST_PORT" | grep -Eq '^[0-9]{1,5}$' && [ "$HOST_PORT" -ge 1 ] && 
 printf '%s' "$NAMESPACE" | grep -Eq '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$' \
   || die "invalid --namespace: ${NAMESPACE}"
 if [ -n "$TLS_VALUE" ]; then
-  printf '%s' "$TLS_VALUE" | grep -Eq '^[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
+  printf '%s' "$TLS_VALUE" | grep -Eq '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
     || die "invalid TLS name: ${TLS_VALUE}"
 fi
 if [ -n "$INGRESS_CLASS" ] && [ "$INGRESS_CLASS" != "-" ]; then
@@ -1045,15 +1045,42 @@ covers_domain() {
   done | grep -q yes
 }
 
-# A TLS Secret in $NAMESPACE whose certificate covers $DOMAIN (ingresses only use
-# Secrets from their own namespace).
+# A TLS Secret whose certificate covers $DOMAIN, as "<namespace>/<name>": one in
+# $NAMESPACE first (an ingress only uses Secrets from its own namespace), else one in
+# any namespace (a wildcard certificate is often kept with another app).
 detect_tls_secret() {
   command -v openssl >/dev/null 2>&1 || return 0
-  for _name in $(kubectl get secrets -n "$NAMESPACE" --field-selector type=kubernetes.io/tls -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-    _sans="$(kubectl get secret -n "$NAMESPACE" "$_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null \
+  _secrets="$(kubectl get secrets -A --field-selector type=kubernetes.io/tls \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  # Own namespace first.
+  _sorted="$(printf '%s\n' "$_secrets" | awk -v ns="$NAMESPACE" 'NF == 2 { print ($1 == ns ? 0 : 1), $1, $2 }' | sort -k1,1n -s)"
+  printf '%s\n' "$_sorted" | while read -r _rank _ns _name; do
+    [ -n "$_name" ] || continue
+    _sans="$(kubectl get secret -n "$_ns" "$_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null \
       | base64 -d 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null | sed -n '2,$p')"
-    if [ -n "$_sans" ] && covers_domain "$_sans"; then printf '%s' "$_name"; return 0; fi
+    if [ -n "$_sans" ] && covers_domain "$_sans"; then printf '%s/%s\n' "$_ns" "$_name"; break; fi
   done
+}
+
+# copy_tls_secret NAMESPACE/NAME: copies a TLS Secret into $NAMESPACE as
+# <release>-tls (key material goes through a private temporary directory, never the
+# terminal). A copy does not follow renewals of the original.
+copy_tls_secret() {
+  _src_ns="${1%%/*}"; _src_name="${1#*/}"
+  [ -n "$TMP_DIR" ] || TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t deploymatic-setup)"
+  chmod 0700 "$TMP_DIR"
+  kubectl get secret -n "$_src_ns" "$_src_name" -o jsonpath='{.data.tls\.crt}' | base64 -d >"${TMP_DIR}/tls.crt" \
+    || die "could not read ${1}"
+  ( umask 077; kubectl get secret -n "$_src_ns" "$_src_name" -o jsonpath='{.data.tls\.key}' | base64 -d >"${TMP_DIR}/tls.key" ) \
+    || die "could not read ${1}"
+  kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE" >/dev/null \
+    || die "could not create the namespace ${NAMESPACE}"
+  kubectl create secret tls "${RELEASE_NAME}-tls" -n "$NAMESPACE" \
+    --cert="${TMP_DIR}/tls.crt" --key="${TMP_DIR}/tls.key" --dry-run=client -o yaml \
+    | kubectl apply -f - >/dev/null || die "could not create the Secret ${RELEASE_NAME}-tls in ${NAMESPACE}"
+  rm -f "${TMP_DIR}/tls.key" "${TMP_DIR}/tls.crt"
+  ok "copied ${1} to ${NAMESPACE}/${RELEASE_NAME}-tls"
+  warn "the copy does not follow renewals of ${1}; after a renewal run: sh setup.sh reinstall --method helm --domain ${DOMAIN} --tls-secret ${_src_ns}/${_src_name}"
 }
 
 # A cert-manager ClusterIssuer: the only one, else the first with "prod" in its name.
@@ -1064,11 +1091,36 @@ detect_cluster_issuer() {
   printf '%s\n' "$_issuers" | grep -i prod | grep -iv staging | head -n 1
 }
 
-# A Traefik ACME resolver, from the arguments of the Traefik deployment
-# (--certificatesresolvers.<name>.acme...).
+# A Traefik ACME resolver: from the Traefik container arguments
+# (--certificatesResolvers.<name>.…, any letter case), from k3s HelmChartConfig
+# values, or from a static configuration file in a ConfigMap (certificatesResolvers:).
 detect_traefik_resolver() {
-  kubectl get deployments -A -o jsonpath='{range .items[*].spec.template.spec.containers[*]}{.args}{"\n"}{end}' 2>/dev/null \
-    | tr ',' '\n' | sed -n 's/.*--certificatesresolvers\.\([A-Za-z0-9_-]*\)\..*/\1/p' | head -n 1
+  {
+    kubectl get deployments,daemonsets -A -o jsonpath='{range .items[*].spec.template.spec.containers[*]}{.args}{"\n"}{end}' 2>/dev/null
+    kubectl get helmchartconfigs.helm.cattle.io -A -o jsonpath='{range .items[*]}{.spec.valuesContent}{"\n"}{end}' 2>/dev/null
+    kubectl get configmaps -A -o jsonpath='{range .items[*]}{.data}{"\n"}{end}' 2>/dev/null \
+      | grep -i 'certificatesresolvers' | sed 's/\\n/\n/g'
+  } | awk '
+    { line = $0; low = tolower(line) }
+    # --certificatesresolvers.<name>.acme… (CLI flag, also inside chart values)
+    {
+      while ((i = index(low, "certificatesresolvers.")) > 0) {
+        rest = substr(line, i + 22); low = substr(low, i + 22); line = rest
+        if (match(rest, /^[A-Za-z0-9_-]+/)) { print substr(rest, 1, RLENGTH); exit }
+      }
+    }
+    # YAML: certificatesResolvers: / certResolvers: followed by "  <name>:"
+    tolower($0) ~ /^[ \t]*(certificatesresolvers|certresolvers):[ \t]*$/ {
+      match($0, /^[ \t]*/); want = RLENGTH; inblock = 1; next
+    }
+    inblock {
+      match($0, /^[ \t]*/)
+      if (RLENGTH > want && match($0, /[A-Za-z0-9_-]+:/)) {
+        print substr($0, RSTART, RLENGTH - 1); exit
+      }
+      if ($0 !~ /^[ \t]*$/ && RLENGTH <= want) inblock = 0
+    }
+  ' | head -n 1
 }
 
 # Picks how the ingress gets its certificate, unless --tls-* / --no-tls said it:
@@ -1078,7 +1130,12 @@ choose_ingress_tls() {
   step "Looking for a certificate source for ${DOMAIN}"
   _found_mode=""; _found_value=""
   if _v="$(detect_tls_secret)" && [ -n "$_v" ]; then
-    _found_mode="secret"; _found_value="$_v"; _what="the TLS Secret ${_v} (covers ${DOMAIN})"
+    _found_mode="secret"; _found_value="$_v"
+    if [ "${_v%%/*}" = "$NAMESPACE" ]; then
+      _what="the TLS Secret ${_v} (covers ${DOMAIN})"
+    else
+      _what="the TLS Secret ${_v} (covers ${DOMAIN}); it will be copied to ${NAMESPACE}"
+    fi
   elif _v="$(detect_cluster_issuer)" && [ -n "$_v" ]; then
     _found_mode="issuer"; _found_value="$_v"; _what="the cert-manager ClusterIssuer ${_v}"
   elif _v="$(detect_traefik_resolver)" && [ -n "$_v" ]; then
@@ -1095,19 +1152,19 @@ choose_ingress_tls() {
   fi
   info "Where does the certificate for ${DOMAIN} come from?"
   info "  1) A cert-manager ClusterIssuer"
-  info "  2) An existing TLS Secret in ${NAMESPACE}"
+  info "  2) An existing TLS Secret (in ${NAMESPACE}, or copied from another namespace)"
   info "  3) A Traefik ACME certificate resolver"
   info "  4) None: TLS is terminated in front of the cluster"
   printf 'Choose an option [4]: ' >&2
   read -r _t </dev/tty || _t=""
   case "${_t:-4}" in
     1) TLS_MODE="issuer"; TLS_VALUE="$(ask_value "ClusterIssuer" "")" ;;
-    2) TLS_MODE="secret"; TLS_VALUE="$(ask_value "TLS Secret name" "")" ;;
+    2) TLS_MODE="secret"; TLS_VALUE="$(ask_value "TLS Secret (name, or namespace/name to copy it)" "")" ;;
     3) TLS_MODE="certresolver"; TLS_VALUE="$(ask_value "Traefik certificate resolver" "")" ;;
     4) TLS_MODE="none"; return 0 ;;
     *) die "unknown option: ${_t}" ;;
   esac
-  printf '%s' "$TLS_VALUE" | grep -Eq '^[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
+  printf '%s' "$TLS_VALUE" | grep -Eq '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?$' \
     || die "invalid name: ${TLS_VALUE}"
 }
 
@@ -1147,8 +1204,12 @@ helm_install() {
           --set-string "ingress.tls[0].secretName=${RELEASE_NAME}-tls" \
           --set-string "ingress.tls[0].hosts[0]=${DOMAIN}" ;;
       secret)
+        _secret="${TLS_VALUE#"${NAMESPACE}/"}"
+        case "$_secret" in
+          */*) copy_tls_secret "$_secret"; _secret="${RELEASE_NAME}-tls" ;;
+        esac
         set -- "$@" \
-          --set-string "ingress.tls[0].secretName=${TLS_VALUE}" \
+          --set-string "ingress.tls[0].secretName=${_secret}" \
           --set-string "ingress.tls[0].hosts[0]=${DOMAIN}" ;;
       certresolver)
         set -- "$@" \
