@@ -5486,6 +5486,12 @@ input.secret-mask:not(.revealed) {
   gap: 8px;
   align-items: center;
 }
+.asset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
 @media (max-width: 640px) {
   .header-row {
     grid-template-columns: minmax(0, 1fr) 7.5rem auto;

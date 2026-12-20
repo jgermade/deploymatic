@@ -443,6 +443,58 @@ pub async fn installation_account(
         .ok_or_else(|| "GitHub installation has no account login".to_owned())
 }
 
+/// A token of the installation that reads one repository's contents only
+/// (`repositories: [repo]`, `permissions: {contents: read}`): what a release
+/// asset download needs, and nothing more.
+pub async fn repo_read_token(
+    app_id: u64,
+    installation_id: u64,
+    pem: &str,
+    api_base: &str,
+    repo: &str,
+) -> Result<String, String> {
+    if !is_valid_github_segment(repo) {
+        return Err("invalid GitHub repository name".into());
+    }
+    let der = decode_rsa_pem_to_der(pem)?;
+    let encoding_key = EncodingKey::from_rsa_der(&der);
+    let now_secs = now();
+    let claims = AppJwtClaims {
+        iss: app_id.to_string(),
+        iat: now_secs.saturating_sub(60),
+        exp: now_secs.saturating_add(540),
+    };
+    let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &encoding_key)
+        .map_err(|e| format!("cannot sign GitHub App JWT: {e}"))?;
+    let client = github_http_client()?;
+    let base = api_base.trim_end_matches('/');
+    let res = client
+        .post(format!(
+            "{base}/app/installations/{installation_id}/access_tokens"
+        ))
+        .bearer_auth(&jwt)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .json(&serde_json::json!({
+            "repositories": [repo],
+            "permissions": { "contents": "read" }
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("GitHub installation token request failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!(
+            "GitHub installation token request returned HTTP {}",
+            res.status()
+        ));
+    }
+    let body: AccessTokenResponse = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid GitHub installation token response: {e}"))?;
+    Ok(body.token)
+}
+
 /// Pages of 100 repositories read per installation (up to 1000 repositories).
 const MAX_REPO_PAGES: u32 = 10;
 

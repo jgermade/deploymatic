@@ -40,10 +40,11 @@ async fn server(missing: usize, status_until: StatusCode) -> (String, Arc<Atomic
 fn source(base_url: String, asset_wait_secs: u64) -> FetchSource {
     FetchSource::GitHubRelease {
         repo: "acme/site".into(),
-        asset_template: "site.zip".into(),
+        assets: vec!["site.zip".into()],
         base_url: Some(base_url),
         expected_sha256: None,
         asset_wait_secs,
+        api: None,
     }
 }
 

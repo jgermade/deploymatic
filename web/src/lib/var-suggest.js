@@ -2,7 +2,8 @@
 // ({{version}}, {{tag}}, …): typing "{{" lists them, filtered by what follows.
 
 export const TEMPLATE_VARS = [
-  { name: "version", desc: "Version being deployed" },
+  { name: "version", desc: "Version being deployed (the tag, e.g. v1.2.3)" },
+  { name: "version_number", desc: "Version without the leading v (1.2.3)" },
   { name: "tag", desc: "Git tag (release and tag triggers)" },
   { name: "branch", desc: "Branch (push triggers)" },
   { name: "sha", desc: "Full commit SHA" },

@@ -607,14 +607,17 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
     };
     j.fetch = Some(deploymatic_targets::FetchSource::GitHubRelease {
         repo: "acme/site".into(),
-        asset_template: "site-{{version}}.zip".into(),
+        assets: vec!["site-{{version}}.zip".into()],
         base_url: Some(format!("http://{addr}")),
         expected_sha256: Some(expected_sha),
         asset_wait_secs: 0,
+        api: None,
     });
     j.transforms = vec![
         deploymatic_targets::TransformStep::ExtractZip {
             strip_components: 1,
+            file: None,
+            dest: None,
         },
         deploymatic_targets::TransformStep::Js {
             script: r#"(files, ctx) => files.map(f => f.path === "meta.json" ? { path: f.path, text: JSON.stringify({ tag: ctx.tag, sha: ctx.short_sha }) } : f)"#.into(),
@@ -650,12 +653,13 @@ async fn sync_fetches_github_release_zip_verifies_sha256_transforms_and_delivers
     // Tampered SHA-256 must fail before any transform or S3 upload.
     j.fetch = Some(deploymatic_targets::FetchSource::GitHubRelease {
         repo: "acme/site".into(),
-        asset_template: "site-{{version}}.zip".into(),
+        assets: vec!["site-{{version}}.zip".into()],
         base_url: Some(format!("http://{addr}")),
         expected_sha256: Some(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
         ),
         asset_wait_secs: 0,
+        api: None,
     });
     let err = s3::sync(
         &deploymatic_targets::Unavailable,

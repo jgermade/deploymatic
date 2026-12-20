@@ -253,6 +253,14 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         .map_err(|e| e.to_string())?;
 
     set_status(app, id, Status::Deploying).await?;
+    let mut fetch = app.fetch_for(&deploy.project);
+    // Release assets of a repository a connected GitHub App is installed on
+    // are downloaded through the API with a short-lived read-only token, so
+    // private repositories work too.
+    if let Some(deploymatic_targets::FetchSource::GitHubRelease { repo, api, .. }) = fetch.as_mut()
+    {
+        *api = crate::admin::github_release_api_auth(app, repo).await?;
+    }
     let job = Job {
         deploy_id: id,
         project: deploy.project.clone(),
@@ -263,7 +271,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         trigger: deploy.trigger.clone(),
         transforms: app.transforms_for(&deploy.project),
         ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment),
-        fetch: app.fetch_for(&deploy.project),
+        fetch,
     };
     app.runner.run(&environment.target, &job).await
 }

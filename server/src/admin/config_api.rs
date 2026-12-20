@@ -1748,6 +1748,61 @@ async fn integrations_github_repos_get<B: Backends>(
     json_ok(payload)
 }
 
+/// A GitHub App token to download release assets of `repo` (`owner/name`)
+/// through the API, when a connected App is installed on `owner`: `Ok(None)`
+/// when none is (the public download URL is used then), an error when one is
+/// but GitHub refuses a token, so a private download does not fail as a
+/// confusing 404 later.
+pub(crate) async fn github_release_api_auth<B: Backends>(
+    app: &App<B>,
+    repo: &str,
+) -> Result<Option<deploymatic_targets::fetch::GitHubApiAuth>, String> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Ok(None);
+    };
+    let list = parse_github_integrations(
+        app.with_store(|s| s.get_admin_setting("github"))
+            .await
+            .ok()
+            .flatten(),
+    );
+    let mut last_err = None;
+    for g in list.iter().filter(|g| g.is_connected()) {
+        let pem = g.private_key_pem.as_deref().unwrap_or("");
+        for (installation_id, account) in g.all_installations() {
+            if !account.is_some_and(|a| a.eq_ignore_ascii_case(owner)) {
+                continue;
+            }
+            match crate::github::repo_read_token(
+                g.app_id,
+                installation_id,
+                pem,
+                g.effective_api_base(),
+                name,
+            )
+            .await
+            {
+                Ok(token) => {
+                    return Ok(Some(deploymatic_targets::fetch::GitHubApiAuth {
+                        api_base: g.effective_api_base().to_owned(),
+                        token: deploymatic_config::SecretValue::new(token),
+                    }));
+                }
+                Err(e) => {
+                    tracing::warn!(app_id = g.app_id, installation_id, error = %e, "cannot get a GitHub App token for a release download");
+                    last_err = Some(e);
+                }
+            }
+        }
+    }
+    match last_err {
+        Some(e) => Err(format!(
+            "the GitHub App installed on {owner} gave no token for {repo}: {e}"
+        )),
+        None => Ok(None),
+    }
+}
+
 async fn integrations_github_branches_get<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
@@ -2901,6 +2956,20 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
                 check_pattern(&p).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
             }
             check_fetch_headers(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
+            check_release_assets(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
+        }
+    }
+    if let Some(transforms) = config
+        .get("transforms")
+        .and_then(serde_json::Value::as_array)
+    {
+        for (i, t) in transforms.iter().enumerate() {
+            for key in ["file", "dest"] {
+                if let Some(v) = non_empty_str(t.get(key)) {
+                    check_relative_path(&v)
+                        .map_err(|e| format!("Transform {}: {key}: {e}", i + 1))?;
+                }
+            }
         }
     }
     if let Some(triggers) = config.get("triggers").and_then(serde_json::Value::as_array) {
@@ -2993,6 +3062,68 @@ fn check_fetch_headers(fetch: &serde_json::Value) -> Result<(), String> {
             }
             (None, None) => return Err(format!("header {name} has no value.")),
         }
+    }
+    Ok(())
+}
+
+/// A path inside the bundle: relative, without `..`, `\\` or control characters
+/// (placeholders are checked again once rendered).
+fn check_relative_path(path: &str) -> Result<(), String> {
+    if path.starts_with('/') {
+        return Err(format!("{path:?} must be a relative path."));
+    }
+    if path.contains('\\') || path.chars().any(char::is_control) {
+        return Err(format!("{path:?} contains an invalid character."));
+    }
+    if path.split('/').any(|seg| seg == "..") {
+        return Err(format!("{path:?} must not contain '..'."));
+    }
+    Ok(())
+}
+
+/// Checks a GitHub Release fetch's `assets`: at most `MAX_RELEASE_ASSETS`
+/// file names (templates), none empty, with a path separator or twice, and a
+/// SHA-256 checksum only with a single asset.
+fn check_release_assets(fetch: &serde_json::Value) -> Result<(), String> {
+    use deploymatic_targets::fetch::MAX_RELEASE_ASSETS;
+    let Some(assets) = fetch.get("assets") else {
+        return Ok(());
+    };
+    if fetch.get("source").and_then(serde_json::Value::as_str) != Some("github_release") {
+        return Err("only GitHub Release fetches take assets.".to_owned());
+    }
+    let assets = assets
+        .as_array()
+        .ok_or_else(|| "assets must be a list.".to_owned())?;
+    if assets.len() > MAX_RELEASE_ASSETS {
+        return Err(format!("at most {MAX_RELEASE_ASSETS} assets."));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for a in assets {
+        let name = a
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| "every asset needs a file name.".to_owned())?;
+        if name.len() > 255 || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return Err(format!("asset {name:?} must be a plain file name."));
+        }
+        if name.chars().any(char::is_control) {
+            return Err(format!("asset {name:?} contains a control character."));
+        }
+        if seen.contains(&name) {
+            return Err(format!("asset {name} is listed twice."));
+        }
+        seen.push(name);
+    }
+    let has_sha = ["sha256", "expected_sha256"].iter().any(|k| {
+        fetch
+            .get(*k)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty())
+    });
+    if has_sha && seen.len() > 1 {
+        return Err("a SHA-256 checksum only applies to a single asset.".to_owned());
     }
     Ok(())
 }
@@ -3832,7 +3963,7 @@ async fn webhooks_delete<B: Backends>(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_fetch_headers, fetch_secrets};
+    use super::{check_fetch_headers, check_relative_path, check_release_assets, fetch_secrets};
     use serde_json::json;
 
     fn https(headers: serde_json::Value) -> serde_json::Value {
@@ -3911,5 +4042,41 @@ mod tests {
             fetch_secrets(&cfg),
             vec!["tok".to_owned(), "other".to_owned()]
         );
+    }
+
+    #[test]
+    fn release_assets_are_plain_unique_names() {
+        let gh = |assets: serde_json::Value| json!({ "source": "github_release", "image": "acme/site", "assets": assets });
+        assert_eq!(
+            check_release_assets(&gh(json!(["app-{{version_number}}.zip", "docs.tar.gz"]))),
+            Ok(())
+        );
+        assert_eq!(
+            check_release_assets(&json!({ "source": "github_release" })),
+            Ok(())
+        );
+        let err = |f: serde_json::Value| check_release_assets(&f).expect_err("must be rejected");
+        assert!(err(gh(json!(["a.zip", "a.zip"]))).contains("twice"));
+        assert!(err(gh(json!(["dist/a.zip"]))).contains("plain file name"));
+        assert!(err(gh(json!([".."]))).contains("plain file name"));
+        assert!(err(gh(json!([""]))).contains("file name"));
+        assert!(err(gh(json!([1]))).contains("file name"));
+        let many: Vec<String> = (0..11).map(|i| format!("a{i}.zip")).collect();
+        assert!(err(gh(json!(many))).contains("at most"));
+        let mut with_sha = gh(json!(["a.zip", "b.zip"]));
+        with_sha["sha256"] = json!("sha256:00");
+        assert!(err(with_sha).contains("single asset"));
+        assert!(
+            err(json!({ "source": "https", "assets": ["a.zip"] })).contains("only GitHub Release")
+        );
+    }
+
+    #[test]
+    fn transform_paths_stay_inside_the_bundle() {
+        assert_eq!(check_relative_path("site/{{version_number}}"), Ok(()));
+        assert_eq!(check_relative_path("app.zip"), Ok(()));
+        for bad in ["/etc", "a/../b", "..", "a\\b", "a\nb"] {
+            assert!(check_relative_path(bad).is_err(), "{bad}");
+        }
     }
 }

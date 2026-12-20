@@ -37,7 +37,7 @@
   let managedProjects = [];
   let targets = [];
   let busy = false;
-  const triggerVarsHint = "{{version}}, {{tag}}, {{branch}}, {{sha}}, {{short_sha}}, {{repo}}";
+  const triggerVarsHint = "{{version}}, {{version_number}}, {{tag}}, {{branch}}, {{sha}}, {{short_sha}}, {{repo}}";
 
   // Modal state (shared between New deploy & Edit deploy)
   let editingExisting = false;
@@ -122,16 +122,45 @@
   let newFetchRef = "";
   // HTTPS only: stored secret sent as a bearer token.
   let newFetchAuthSecret = "";
+  // GitHub Release only: asset file names to download (templates).
+  // The list holds row ids only; the typed text lives in `fetchAssetText`,
+  // outside the reactive state, because any change to the list rebuilds the
+  // rows and would take the focus out of the input being typed in.
+  let newFetchAssets = [0];
+  let fetchAssetSeq = 1;
+  const fetchAssetText = new Map();
+  const addFetchAsset = () => {
+    newFetchAssets = [...newFetchAssets, fetchAssetSeq++];
+  };
+  const removeFetchAsset = (idx) => {
+    fetchAssetText.delete(newFetchAssets[idx]);
+    newFetchAssets = newFetchAssets.length > 1 ? newFetchAssets.filter((_, i) => i !== idx) : [fetchAssetSeq++];
+  };
+  const setFetchAsset = (idx, val) => {
+    fetchAssetText.set(newFetchAssets[idx], val);
+  };
+  const fetchAssetValues = () => newFetchAssets.map((id) => fetchAssetText.get(id) || "");
   // HTTPS only: extra headers, each literal text or a stored secret.
+  // Rows hold { id, mode, secret }; typed name and value live in
+  // `fetchHeaderText` (see fetchAssetText for why).
   let newFetchHeaders = [];
+  let fetchHeaderSeq = 0;
+  const fetchHeaderText = new Map();
   const addFetchHeader = () => {
-    newFetchHeaders = [...newFetchHeaders, { name: "", mode: "text", value: "", secret: "" }];
+    newFetchHeaders = [...newFetchHeaders, { id: fetchHeaderSeq++, mode: "text", secret: "" }];
   };
   const removeFetchHeader = (idx) => {
+    fetchHeaderText.delete(newFetchHeaders[idx].id);
     newFetchHeaders = newFetchHeaders.filter((_, i) => i !== idx);
   };
+  const headerText = (h, key) => (fetchHeaderText.get(h.id) || {})[key] || "";
   const setFetchHeader = (idx, key, val) => {
-    newFetchHeaders = newFetchHeaders.map((h, i) => (i === idx ? { ...h, [key]: val } : h));
+    const row = newFetchHeaders[idx];
+    if (key === "name" || key === "value") {
+      fetchHeaderText.set(row.id, { ...(fetchHeaderText.get(row.id) || {}), [key]: val });
+    } else {
+      newFetchHeaders = newFetchHeaders.map((h, i) => (i === idx ? { ...h, [key]: val } : h));
+    }
   };
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
@@ -142,6 +171,10 @@
   let newTransformType = "extract_tar";
   let newTransformPath = "dist";
   let newTransformStrip = "1";
+  // Extract only: the archive to extract (empty: every one) and where to put
+  // its files (empty: the root).
+  let newTransformFile = "";
+  let newTransformDest = "";
   let newTransformTo = "";
   let newTransformScript =
     '(files, ctx) => files.map((f) =>\n  f.path === "config.json"\n    ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, sha: ctx.short_sha }) }\n    : f\n)';
@@ -162,6 +195,13 @@
     "ft-ref": (v) => (newFetchRef = v),
     "tf-path": (v) => (newTransformPath = v),
     "tf-to": (v) => (newTransformTo = v),
+    "tf-file": (v) => (newTransformFile = v),
+    "tf-dest": (v) => (newTransformDest = v),
+  };
+  // Inputs in a list (release assets) have ids "<prefix><index>".
+  const setVarField = (id, v) => {
+    if (VAR_FIELDS[id]) VAR_FIELDS[id](v);
+    else if (id.startsWith("ft-asset-")) setFetchAsset(Number(id.slice("ft-asset-".length)), v);
   };
   let varField = null;
   let varItems = [];
@@ -174,7 +214,7 @@
   };
 
   const onVarInput = (ev) => {
-    VAR_FIELDS[ev.target.id](ev.target.value);
+    setVarField(ev.target.id, ev.target.value);
     varIdx = 0;
     refreshVars(ev.target);
   };
@@ -183,7 +223,7 @@
     const el = document.getElementById(id);
     if (!el) return;
     const next = insertVar(el.value, el.selectionStart ?? el.value.length, name);
-    VAR_FIELDS[id](next.value);
+    setVarField(id, next.value);
     el.value = next.value;
     el.setSelectionRange(next.caret, next.caret);
     el.focus();
@@ -452,6 +492,8 @@
       .slice(0, 20)
       .map((name) => ({ name, isNew: false }));
     if (q && !known.some((e) => e.toLowerCase() === q)) list.push({ name: value.trim(), isNew: true });
+    // Only the value already typed: nothing to suggest.
+    if (list.length === 1 && list[0].name === (value || "").trim()) return [];
     return list;
   };
 
@@ -461,7 +503,10 @@
     envIdx = 0;
   };
 
-  const focusEnv = (field) => {
+  // Opens the list on a click (or typing, or the arrow keys), not on focus:
+  // forms focus their first field when they open, and the list would then
+  // cover the form before the user did anything.
+  const openEnv = (field) => {
     envField = field;
     envIdx = 0;
   };
@@ -797,6 +842,9 @@
     newFetchAssetWait = "";
     newFetchAuthSecret = "";
     newFetchHeaders = [];
+    fetchHeaderText.clear();
+    fetchAssetText.clear();
+    newFetchAssets = [fetchAssetSeq++];
     newFetchRef = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
@@ -805,6 +853,8 @@
     newTransformType = "extract_tar";
     newTransformPath = "dist";
     newTransformStrip = "1";
+    newTransformFile = "";
+    newTransformDest = "";
     newTransformTo = "";
 
     newDelivEnv = primaryEnv();
@@ -1386,11 +1436,29 @@
     }
     const headers = newFetchSource === "https"
       ? newFetchHeaders
-          .filter((h) => h.name.trim() || h.value || h.secret)
+          .map((h) => ({ ...h, name: headerText(h, "name").trim(), value: headerText(h, "value") }))
+          .filter((h) => h.name || h.value || h.secret)
           .map((h) => (h.mode === "secret"
-            ? { name: h.name.trim(), secret: h.secret }
-            : { name: h.name.trim(), value: h.value }))
+            ? { name: h.name, secret: h.secret }
+            : { name: h.name, value: h.value }))
       : [];
+    const assets = newFetchSource === "github_release" ? fetchAssetValues().map((a) => a.trim()).filter(Boolean) : [];
+    if (newFetchSource === "github_release") {
+      if (assets.length === 0) {
+        notify("err", "Add the file name of at least one release asset.");
+        return false;
+      }
+      const bad = assets.find((a) => a.includes("/") || a.includes("\\"));
+      if (bad) {
+        notify("err", `Asset ${bad}: a file name only, without folders.`);
+        return false;
+      }
+      const dup = assets.find((a, i) => assets.indexOf(a) !== i);
+      if (dup) {
+        notify("err", `Asset ${dup} is listed twice.`);
+        return false;
+      }
+    }
     const badHeader = headers.find((h) => !h.name || (h.secret === undefined ? !h.value : !h.secret));
     if (badHeader) {
       notify("err", badHeader.name ? `Header ${badHeader.name} needs a value.` : "Every header needs a name.");
@@ -1403,6 +1471,7 @@
         image: newFetchRef.trim(),
         ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
         ...(headers.length > 0 ? { headers } : {}),
+        ...(assets.length > 0 ? { assets } : {}),
         ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
           ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
           : {}),
@@ -1435,10 +1504,11 @@
     const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
     const wait = f.asset_wait_secs ? ` · waits ${Math.round(f.asset_wait_secs / 60)} min for the asset` : "";
     const token = f.auth_secret ? ` · token ${f.auth_secret}` : "";
+    const files = (f.assets || []).length > 0 ? ` · ${f.assets.join(", ")}` : (f.asset ? ` · ${f.asset}` : "");
     const hdrs = (f.headers || []).length > 0
       ? ` · headers ${f.headers.map((h) => (h.secret ? `${h.name} (secret ${h.secret})` : h.name)).join(", ")}`
       : "";
-    return `${ref}${pat}${wait}${token}${hdrs}`;
+    return `${ref}${files}${pat}${wait}${token}${hdrs}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
@@ -1446,7 +1516,12 @@
     if (newTransformType === "extract_tar" || newTransformType === "extract_zip") {
       transforms = [
         ...transforms,
-        { type: newTransformType, strip_components: Number(newTransformStrip) || 0 },
+        {
+          type: newTransformType,
+          strip_components: Number(newTransformStrip) || 0,
+          ...(newTransformFile.trim() ? { file: newTransformFile.trim() } : {}),
+          ...(newTransformDest.trim() ? { dest: newTransformDest.trim().replace(/\/+$/, "") } : {}),
+        },
       ];
     } else if (newTransformType === "subdir") {
       transforms = [
@@ -1500,7 +1575,8 @@
 
   const transformDetail = (tr) => {
     if (tr.type === "extract_tar" || tr.type === "extract_zip") {
-      return `strip_components=${tr.strip_components || 0}`;
+      const what = tr.file ? tr.file : `every .${tr.type === "extract_zip" ? "zip" : "tar(.gz)"}`;
+      return `${what} → ${tr.dest ? `${tr.dest}/` : "root"} · strip_components=${tr.strip_components || 0}`;
     }
     if (tr.type === "subdir") return `path=${tr.path || "dist"}`;
     if (tr.type === "strip_prefix") return `prefix=${tr.prefix || ""}`;
@@ -2840,13 +2916,13 @@
           <label>Headers (optional)</label>
           <div class="header-rows" :if="newFetchHeaders.length > 0">
             <div class="header-row" :each="(h, idx) in newFetchHeaders">
-              <input type="text" class="mono" placeholder="X-Api-Key" autocomplete="off" spellcheck="false" maxlength="64" :aria-label="'Header ' + (idx + 1) + ' name'" :value="h.name" @input="setFetchHeader(idx, 'name', $event.target.value)" />
+              <input type="text" class="mono" placeholder="X-Api-Key" autocomplete="off" spellcheck="false" maxlength="64" :aria-label="'Header ' + (idx + 1) + ' name'" :value="headerText(h, 'name')" @input="setFetchHeader(idx, 'name', $event.target.value)" />
               <select class="cselect" :aria-label="'Header ' + (idx + 1) + ' value source'" :value="h.mode" @change="setFetchHeader(idx, 'mode', $event.target.value)">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="text">Text</option>
                 <option value="secret">Secret</option>
               </select>
-              <input type="text" class="mono" placeholder="value" autocomplete="off" spellcheck="false" maxlength="2048" :if="h.mode !== 'secret'" :aria-label="'Header ' + (idx + 1) + ' value'" :value="h.value" @input="setFetchHeader(idx, 'value', $event.target.value)" />
+              <input type="text" class="mono" placeholder="value" autocomplete="off" spellcheck="false" maxlength="2048" :if="h.mode !== 'secret'" :aria-label="'Header ' + (idx + 1) + ' value'" :value="headerText(h, 'value')" @input="setFetchHeader(idx, 'value', $event.target.value)" />
               <select class="cselect" :else :aria-label="'Header ' + (idx + 1) + ' secret'" :value="h.secret" @change="setFetchHeader(idx, 'secret', $event.target.value)">
                 <button type="button"><selectedcontent></selectedcontent></button>
                 <option value="">Choose a secret…</option>
@@ -2857,6 +2933,33 @@
           </div>
           <button type="button" class="btn secondary sm header-add" @click="addFetchHeader">Add header</button>
           <p class="field-hint">Sent only to this URL's host, like the access token. A secret goes as is and is never shown or logged; text can use Stage 1 variables. Host, Cookie, Content-Length and other connection headers can't be set.</p>
+        </div>
+
+        <div :if="newFetchSource === 'github_release'">
+          <label for="ft-asset-0">Release assets</label>
+          <div class="header-rows">
+            <div class="asset-row" :each="(a, idx) in newFetchAssets">
+              <div class="typeahead">
+                <input :id="'ft-asset-' + idx" type="text" class="mono" placeholder="app.zip" required autocomplete="off" spellcheck="false" maxlength="255" role="combobox" aria-autocomplete="list" :aria-controls="'ft-asset-vars-' + idx" :aria-expanded="varField === 'ft-asset-' + idx ? 'true' : 'false'" :aria-label="'Asset ' + (idx + 1) + ' file name'" :value="fetchAssetText.get(a) || ''" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" @input="onVarInput" />
+                <ul class="typeahead-list" :id="'ft-asset-vars-' + idx" role="listbox" :if="varField === 'ft-asset-' + idx">
+                  <li
+                    class="typeahead-opt"
+                    role="option"
+                    :each="(v, vi) in varItems"
+                    :class.active="vi === varIdx"
+                    :aria-selected="vi === varIdx ? 'true' : 'false'"
+                    @mousedown.prevent="pickVar('ft-asset-' + idx, v.name)"
+                  >
+                    <span class="mono">{{ v.token }}</span>
+                    <span class="muted">{{ v.desc }}</span>
+                  </li>
+                </ul>
+              </div>
+              <button type="button" class="icon-btn" :aria-label="'Remove asset ' + (idx + 1)" @click="removeFetchAsset(idx)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+          </div>
+          <button type="button" class="btn secondary sm header-add" @click="addFetchAsset">Add asset</button>
+          <p class="field-hint">File names as attached to the release; type <code class="mono">{{ "{{" }}</code> for variables, e.g. <code class="mono">app-{{ "{{" }}version_number}}.zip</code> for <code class="mono">app-1.2.3.zip</code> on tag <code class="mono">v1.2.3</code>. If a connected GitHub App is installed on the repository's owner, the assets are downloaded with its token, so private repositories work.</p>
         </div>
 
         <div class="form-row" :if="newFetchSource === 'github_release'">
@@ -2905,9 +3008,46 @@
 
         <div class="form-row">
 
+          <div class="typeahead" :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
+            <label for="tf-file">Archive file (optional)</label>
+            <input id="tf-file" type="text" class="mono" placeholder="app.zip" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="tf-file-vars" :aria-expanded="varField === 'tf-file' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformFile" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-file-vars" role="listbox" :if="varField === 'tf-file'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-file', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="typeahead" :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
+            <label for="tf-dest">Destination folder (optional)</label>
+            <input id="tf-dest" type="text" class="mono" placeholder="site" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="tf-dest-vars" :aria-expanded="varField === 'tf-dest' ? 'true' : 'false'" @keydown="onVarKey" @blur="onVarBlur" @click="refreshVars($event.target)" :value="newTransformDest" @input="onVarInput" />
+            <ul class="typeahead-list" id="tf-dest-vars" role="listbox" :if="varField === 'tf-dest'">
+              <li
+                class="typeahead-opt"
+                role="option"
+                :each="(v, idx) in varItems"
+                :class.active="idx === varIdx"
+                :aria-selected="idx === varIdx ? 'true' : 'false'"
+                @mousedown.prevent="pickVar('tf-dest', v.name)"
+              >
+                <span class="mono">{{ v.token }}</span>
+                <span class="muted">{{ v.desc }}</span>
+              </li>
+            </ul>
+          </div>
+
           <div :if="newTransformType === 'extract_tar' || newTransformType === 'extract_zip'">
             <label for="tf-strip">Strip leading components</label>
             <input id="tf-strip" type="number" min="0" max="8" :value="newTransformStrip" @input="newTransformStrip = $event.target.value" />
+            <p class="field-hint">Empty file: every archive of this kind. Empty folder: the root of the bundle. Other files stay as they are.</p>
           </div>
 
           <div class="typeahead" :if="newTransformType === 'subdir' || newTransformType === 'strip_prefix' || newTransformType === 'rename'">
@@ -2999,7 +3139,7 @@
                   :aria-expanded="envField === 'dl-env' ? 'true' : 'false'"
                   placeholder="production"
                   :value="newDelivEnv"
-                  @focus="focusEnv('dl-env')"
+                  @click="openEnv('dl-env')"
                   @blur="envField = null"
                   @input="onEnvInput('dl-env', $event.target.value)"
                   @keydown="onEnvKey($event, 'dl-env')"
