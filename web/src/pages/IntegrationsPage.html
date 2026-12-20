@@ -254,6 +254,12 @@
     }
   };
 
+  // Accounts the App is installed on (one installation each), else its owner.
+  const ghAccounts = (g) => {
+    const names = (g.installations || []).map((i) => i.account_login).filter(Boolean);
+    return names.length > 0 ? names.join(", ") : (g.account_login || g.owner_login || "");
+  };
+
   const disconnectGithub = async (appId) => {
     if (!(await confirmAction({ title: "Remove this GitHub App?", body: "GitHub triggers and repository lists that use it stop working.", confirmLabel: "Remove app" }))) return;
     busy = true;
@@ -595,12 +601,12 @@
 
         <div class="entity-meta" :if="c.kind === 'github'">
           <div class="entity-title">
-            <strong>{{ c.ref.account_login || c.ref.owner_login || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
+            <strong>{{ ghAccounts(c.ref) || c.ref.app_name || c.ref.app_slug || ("App #" + c.ref.app_id) }}</strong>
             <span class="badge ok" :if="c.ref.connected">Connected</span>
             <span class="badge accent" :else>Pending install</span>
           </div>
           <div class="entity-sub">
-            GitHub App {{ c.ref.app_name || c.ref.app_slug || "" }} · ID {{ c.ref.app_id }} · installation {{ c.ref.installation_id || "pending" }}
+            GitHub App {{ c.ref.app_name || c.ref.app_slug || "" }} · ID {{ c.ref.app_id }} · {{ (c.ref.installations || []).length > 1 ? ("installations " + c.ref.installations.map((i) => i.installation_id).join(", ")) : ("installation " + (c.ref.installation_id || "pending")) }}
           </div>
         </div>
         <div class="entity-meta" :elseif="c.kind === 'gitlab'">
@@ -767,11 +773,11 @@
             <div class="form-row">
               <div>
                 <label for="gh-pem">Private key (PEM){{ ghHasKey ? " · stored, blank keeps it" : "" }}</label>
-                <input id="gh-pem" type="password" :required="!ghHasKey" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
+                <input id="gh-pem" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :required="!ghHasKey" placeholder="-----BEGIN RSA PRIVATE KEY-----" :value="ghPem" @input="ghPem = $event.target.value" />
               </div>
               <div>
                 <label for="gh-sec">Webhook secret{{ ghHasSecret ? " · stored, blank keeps it" : " (optional)" }}</label>
-                <input id="gh-sec" type="password" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
+                <input id="gh-sec" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :value="ghWebhookSecret" @input="ghWebhookSecret = $event.target.value" />
               </div>
             </div>
           </div>
@@ -806,7 +812,7 @@
               </div>
               <div>
                 <label for="gl-client-secret">Application secret</label>
-                <input id="gl-client-secret" type="password" required placeholder="gloas-…" :value="glClientSecret" @input="glClientSecret = $event.target.value" />
+                <input id="gl-client-secret" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" required placeholder="gloas-…" :value="glClientSecret" @input="glClientSecret = $event.target.value" />
               </div>
             </div>
           </div>
@@ -818,11 +824,11 @@
             <div class="form-row">
               <div>
                 <label for="gl-token">Access token</label>
-                <input id="gl-token" type="password" required placeholder="glpat-…" :value="glToken" @input="glToken = $event.target.value" />
+                <input id="gl-token" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" required placeholder="glpat-…" :value="glToken" @input="glToken = $event.target.value" />
               </div>
               <div>
                 <label for="gl-secret">Webhook secret (blank generates one)</label>
-                <input id="gl-secret" type="password" :value="glSecret" @input="glSecret = $event.target.value" />
+                <input id="gl-secret" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :value="glSecret" @input="glSecret = $event.target.value" />
               </div>
             </div>
           </div>
@@ -848,7 +854,7 @@
           <input id="n-name" type="text" required :placeholder="MESSAGING_APPS[nApp].sample" :value="nName" @input="nName = $event.target.value" />
           <div :if="nApp === 'telegram'">
             <label for="n-token">Bot token</label>
-            <input id="n-token" type="password" required autocomplete="off" placeholder="123456789:AA…" :value="nSecret" @input="nSecret = $event.target.value" />
+            <input id="n-token" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" required placeholder="123456789:AA…" :value="nSecret" @input="nSecret = $event.target.value" />
             <label for="n-chat">Chat ID</label>
             <input id="n-chat" type="text" required pattern="-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32}" placeholder="-1001234567890 or @channel" :value="nChatId" @input="nChatId = $event.target.value" />
           </div>
@@ -868,7 +874,7 @@
           <label for="n-url">Endpoint URL</label>
           <input id="n-url" type="url" required placeholder="https://example.com/deploy-events" :value="nUrl" @input="nUrl = $event.target.value" />
           <label for="n-sec">HMAC secret (optional)</label>
-          <input id="n-sec" type="password" :value="nSecret" @input="nSecret = $event.target.value" />
+          <input id="n-sec" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :value="nSecret" @input="nSecret = $event.target.value" />
           <ul class="wizard-notes">
             <li>Sent when a deploy succeeds or fails.</li>
           </ul>
@@ -885,7 +891,7 @@
             </div>
             <div>
               <label for="r-pass">Token or password</label>
-              <input id="r-pass" type="password" :value="rPass" @input="rPass = $event.target.value" />
+              <input id="r-pass" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :value="rPass" @input="rPass = $event.target.value" />
             </div>
           </div>
           <ul class="wizard-notes">
@@ -906,7 +912,7 @@
             </div>
           </div>
           <label for="wh-s">HMAC secret (blank generates one)</label>
-          <input id="wh-s" type="password" :value="whSecret" @input="whSecret = $event.target.value" />
+          <input id="wh-s" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" :value="whSecret" @input="whSecret = $event.target.value" />
           <ul class="wizard-notes">
             <li>Endpoint: <code>POST /v1/webhooks/custom/&lt;project&gt;/&lt;env&gt;</code></li>
             <li>Calls carry <code>X-Deploymatic-Signature-256: sha256=&lt;hex&gt;</code> and a unique <code>X-Deploymatic-Delivery</code>.</li>

@@ -26,18 +26,42 @@ pub enum TransformStep {
     StripPrefix { prefix: String },
     /// Rename/move a single file path inside the artifact tree.
     Rename { from: String, to: String },
-    /// Extract any `.tar`, `.tar.gz`, or `.tgz` file in the input set,
-    /// stripping up to `strip_components` leading path segments.
-    ExtractTar { strip_components: u8 },
-    /// Extract any `.zip` file in the input set with anti-zip-slip, symlink
-    /// rejection, and hard anti-zip-bomb size/count caps.
-    ExtractZip { strip_components: u8 },
+    /// Extract `.tar`, `.tar.gz`, or `.tgz` files, stripping up to
+    /// `strip_components` leading path segments: only `file` when set (a path
+    /// template that must match one file), else every one. With `dest`, the
+    /// extracted files go under that folder (a path template).
+    ExtractTar {
+        strip_components: u8,
+        file: Option<String>,
+        dest: Option<String>,
+    },
+    /// Extract `.zip` files like [`TransformStep::ExtractTar`], with
+    /// anti-zip-slip, symlink rejection, and hard anti-zip-bomb size/count caps.
+    ExtractZip {
+        strip_components: u8,
+        file: Option<String>,
+        dest: Option<String>,
+    },
     /// Execute a sandboxed in-memory JavaScript function `(files, ctx) => files`
     /// via embedded QuickJS (`rquickjs`), with zero OS/FS/Net/Env access.
     Js {
         script: String,
         timeout_ms: Option<u64>,
     },
+}
+
+impl TransformStep {
+    /// Short name for messages.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Subdir { .. } => "subdirectory",
+            Self::StripPrefix { .. } => "strip prefix",
+            Self::Rename { .. } => "rename",
+            Self::ExtractTar { .. } => "extract tar",
+            Self::ExtractZip { .. } => "extract zip",
+            Self::Js { .. } => "JavaScript",
+        }
+    }
 }
 
 /// Applies `steps` sequentially to `files`, enforcing strict path and size
@@ -50,7 +74,7 @@ pub fn apply(
 }
 
 /// Applies `steps` sequentially to `files`, substituting safe trigger
-/// placeholders (`{{version}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
+/// placeholders (`{{version}}`, `{{version_number}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
 /// `{{short_sha}}`, `{{repo}}`) in path arguments before enforcing path
 /// traversal and size invariants.
 pub fn apply_with_context(
@@ -59,7 +83,7 @@ pub fn apply_with_context(
     ctx: &crate::TriggerContext,
     version: &str,
 ) -> Result<Vec<ArtifactFile>, String> {
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
         files = match step {
             TransformStep::Subdir { path } => {
                 let rendered = ctx.render_template(path, version);
@@ -74,19 +98,147 @@ pub fn apply_with_context(
                 let rendered_to = ctx.render_template(to, version);
                 apply_rename(files, &rendered_from, &rendered_to)?
             }
-            TransformStep::ExtractTar { strip_components } => {
-                apply_extract_tar(files, *strip_components)?
-            }
-            TransformStep::ExtractZip { strip_components } => {
-                apply_extract_zip(files, *strip_components)?
-            }
+            TransformStep::ExtractTar {
+                strip_components,
+                file,
+                dest,
+            } => apply_extract_selected(
+                files,
+                ArchiveKind::Tar,
+                *strip_components,
+                file.as_deref(),
+                dest.as_deref(),
+                ctx,
+                version,
+            )?,
+            TransformStep::ExtractZip {
+                strip_components,
+                file,
+                dest,
+            } => apply_extract_selected(
+                files,
+                ArchiveKind::Zip,
+                *strip_components,
+                file.as_deref(),
+                dest.as_deref(),
+                ctx,
+                version,
+            )?,
             TransformStep::Js { script, timeout_ms } => {
                 crate::js_transform::run_js_transform(files, script, ctx, version, *timeout_ms)?
             }
         };
         enforce_limits(&files)?;
+        // Two files on one path: the later would replace the earlier in the
+        // bucket. Say which step made them meet.
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(dup) = files.iter().find(|f| !seen.insert(f.path.as_str())) {
+            return Err(format!(
+                "transform {} ({}) puts two files at {:?}: extract them into different folders or remove one",
+                i + 1,
+                step.label(),
+                dup.path
+            ));
+        }
     }
     Ok(files)
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveKind {
+    Tar,
+    Zip,
+}
+
+impl ArchiveKind {
+    fn matches(self, path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        match self {
+            Self::Tar => {
+                lower.ends_with(".tar") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz")
+            }
+            Self::Zip => lower.ends_with(".zip"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tar => "tar",
+            Self::Zip => "zip",
+        }
+    }
+}
+
+/// Extracts the archives of `kind` that `file` selects (all of them when it
+/// is unset), keeps every other file as it is, and puts what was extracted
+/// under `dest`. `file` and `dest` take Stage 1 placeholders and must be
+/// relative paths without `..`.
+fn apply_extract_selected(
+    files: Vec<ArtifactFile>,
+    kind: ArchiveKind,
+    strip_components: u8,
+    file: Option<&str>,
+    dest: Option<&str>,
+    ctx: &crate::TriggerContext,
+    version: &str,
+) -> Result<Vec<ArtifactFile>, String> {
+    let target = file
+        .map(|f| ctx.render_template(f, version))
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| sanitize_rel_path(&f))
+        .transpose()?;
+    let dest = dest
+        .map(|d| ctx.render_template(d, version))
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| sanitize_rel_path(&d))
+        .transpose()?
+        .filter(|d| !d.is_empty());
+
+    let mut kept = Vec::with_capacity(files.len());
+    let mut selected = Vec::new();
+    for f in files {
+        let clean = sanitize_rel_path(&f.path)?;
+        let chosen = match &target {
+            Some(t) => &clean == t,
+            None => kind.matches(&clean),
+        };
+        let f = ArtifactFile {
+            path: clean,
+            bytes: f.bytes,
+        };
+        if chosen {
+            selected.push(f);
+        } else {
+            kept.push(f);
+        }
+    }
+    if let Some(t) = &target {
+        if selected.is_empty() {
+            return Err(format!(
+                "extract {}: there is no file {t:?} to extract",
+                kind.label()
+            ));
+        }
+        if !kind.matches(t) {
+            return Err(format!(
+                "extract {}: {t:?} is not a {} archive",
+                kind.label(),
+                kind.label()
+            ));
+        }
+    }
+
+    let extracted = match kind {
+        ArchiveKind::Tar => apply_extract_tar(selected, strip_components)?,
+        ArchiveKind::Zip => apply_extract_zip(selected, strip_components)?,
+    };
+    kept.extend(extracted.into_iter().map(|mut f| {
+        if let Some(d) = &dest {
+            f.path = format!("{d}/{}", f.path);
+        }
+        f
+    }));
+    Ok(kept)
 }
 
 fn apply_rename(
@@ -532,6 +684,8 @@ mod tests {
             &[
                 TransformStep::ExtractTar {
                     strip_components: 1,
+                    file: None,
+                    dest: None,
                 },
                 TransformStep::Subdir {
                     path: "dist".into(),
@@ -555,6 +709,8 @@ mod tests {
             }],
             &[TransformStep::ExtractTar {
                 strip_components: 0,
+                file: None,
+                dest: None,
             }],
         )
         .expect_err("symlink must be rejected");
@@ -568,6 +724,8 @@ mod tests {
             }],
             &[TransformStep::ExtractTar {
                 strip_components: 0,
+                file: None,
+                dest: None,
             }],
         )
         .expect_err("traversal must be rejected");
@@ -587,6 +745,24 @@ mod tests {
             ctx.render_template("builds/{{branch}}/{{tag}}-{{short_sha}}", "v2.3.4"),
             "builds/main/v2.3.4-0123456"
         );
+        assert_eq!(
+            ctx.render_template("app-{{version_number}}.zip ({{version}})", "v2.3.4"),
+            "app-2.3.4.zip (v2.3.4)"
+        );
+        for (version, number) in [
+            ("v1.2.3", "1.2.3"),
+            ("V10", "10"),
+            ("1.2.3", "1.2.3"),
+            ("version-1", "version-1"),
+            ("v", "v"),
+            ("", ""),
+        ] {
+            assert_eq!(
+                crate::TriggerContext::version_number(version),
+                number,
+                "{version}"
+            );
+        }
         assert!(crate::TriggerContext::clean(Some("../etc/passwd")).is_none());
         assert!(crate::TriggerContext::clean(Some("v1.0.0;rm -rf /")).is_none());
         assert_eq!(
@@ -734,6 +910,8 @@ mod tests {
             }],
             &[TransformStep::ExtractTar {
                 strip_components: 1,
+                file: None,
+                dest: None,
             }],
         )
         .expect("extract .tar.gz");
@@ -759,6 +937,8 @@ mod tests {
             &[
                 TransformStep::ExtractZip {
                     strip_components: 1,
+                    file: None,
+                    dest: None,
                 },
                 TransformStep::Subdir {
                     path: "dist".into(),
@@ -786,6 +966,8 @@ mod tests {
             }],
             &[TransformStep::ExtractZip {
                 strip_components: 0,
+                file: None,
+                dest: None,
             }],
         )
         .expect_err("zip-slip must be rejected");
@@ -807,9 +989,126 @@ mod tests {
             }],
             &[TransformStep::ExtractZip {
                 strip_components: 0,
+                file: None,
+                dest: None,
             }],
         )
         .expect_err("zip symlink must be rejected");
         assert!(sym_err.contains("symlink"), "unexpected: {sym_err}");
+    }
+
+    fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in entries {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(body).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn extract_picks_one_archive_and_puts_it_in_a_folder() {
+        let ctx = crate::TriggerContext {
+            kind: "github_release".into(),
+            tag: Some("v1.2.3".into()),
+            ..Default::default()
+        };
+        let files = vec![
+            ArtifactFile {
+                path: "app-1.2.3.zip".into(),
+                bytes: zip_with(&[("app/index.html", b"app")]),
+            },
+            ArtifactFile {
+                path: "docs.zip".into(),
+                bytes: zip_with(&[("docs/index.html", b"docs")]),
+            },
+        ];
+        let step = |file: Option<&str>, dest: Option<&str>| TransformStep::ExtractZip {
+            strip_components: 1,
+            file: file.map(str::to_owned),
+            dest: dest.map(str::to_owned),
+        };
+        let paths = |out: &[ArtifactFile]| out.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+
+        // Only the chosen archive is extracted, into the folder; the other stays.
+        let out = apply_with_context(
+            files.clone(),
+            &[step(
+                Some("app-{{version_number}}.zip"),
+                Some("site/{{version_number}}"),
+            )],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect("extract one");
+        assert_eq!(paths(&out), ["docs.zip", "site/1.2.3/index.html"]);
+
+        // Both, each into its own folder, as two steps.
+        let out = apply_with_context(
+            files.clone(),
+            &[
+                step(Some("app-1.2.3.zip"), None),
+                step(Some("docs.zip"), Some("docs")),
+            ],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect("extract both");
+        assert_eq!(paths(&out), ["index.html", "docs/index.html"]);
+
+        // Without `file`, every zip, as before: here both hold index.html, so
+        // they would meet in one folder.
+        let clash = apply_with_context(files.clone(), &[step(None, Some("www"))], &ctx, "v1.2.3")
+            .expect_err("two index.html in www/");
+        assert!(
+            clash.contains("transform 1 (extract zip) puts two files at \"www/index.html\""),
+            "{clash}"
+        );
+        let out = apply_with_context(
+            files.clone(),
+            &[
+                step(Some("app-1.2.3.zip"), Some("www")),
+                step(Some("docs.zip"), Some("www/docs")),
+            ],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect("different folders");
+        assert_eq!(paths(&out), ["www/index.html", "www/docs/index.html"]);
+
+        // A rename onto an existing path is caught at that step.
+        let rename_clash = apply_with_context(
+            out,
+            &[TransformStep::Rename {
+                from: "www/docs/index.html".into(),
+                to: "www/index.html".into(),
+            }],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect_err("rename onto an existing file");
+        assert!(
+            rename_clash.contains("transform 1 (rename)"),
+            "{rename_clash}"
+        );
+
+        let err = |s: TransformStep| {
+            apply_with_context(files.clone(), &[s], &ctx, "v1.2.3").expect_err("must fail")
+        };
+        assert!(err(step(Some("missing.zip"), None)).contains("no file \"missing.zip\""));
+        assert!(err(step(None, Some("../out"))).contains("traversal"));
+        assert!(err(step(Some("/etc/x.zip"), None)).contains("absolute"));
+        let tar_of_zip = TransformStep::ExtractTar {
+            strip_components: 0,
+            file: Some("docs.zip".into()),
+            dest: None,
+        };
+        assert!(err(tar_of_zip).contains("not a tar archive"));
     }
 }

@@ -12,7 +12,9 @@ mod passkey_info;
 mod spa;
 mod ui;
 
-pub(crate) use config_api::{lookup_custom_webhook_secret, ui_channels_from_setting};
+pub(crate) use config_api::{
+    github_release_api_auth, lookup_custom_webhook_secret, ui_channels_from_setting,
+};
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};

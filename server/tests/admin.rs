@@ -3187,6 +3187,180 @@ async fn github_app_without_org_is_public_and_records_the_installed_account() {
 }
 
 #[tokio::test]
+async fn github_app_installed_on_several_accounts_keeps_every_installation() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::HeaderMap as AxumHeaders;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::Engine as _;
+
+    let der = include_bytes!("../../core/oidc/tests/fixtures/test-only-rsa-a.der");
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    );
+
+    // Mock GitHub: one public App, installed on "acme-org" (777), "beta-org"
+    // (888) and, after a reinstall, on "acme-org" again (999). Each
+    // installation token lists that account's repositories.
+    let account_of = |id: u64| match id {
+        777 | 999 => Some("acme-org"),
+        888 => Some("beta-org"),
+        _ => None,
+    };
+    let mock_gh = Router::new()
+        .route(
+            "/app-manifests/{code}/conversions",
+            post(move || {
+                let pem = pem.clone();
+                async move {
+                    Json(json!({
+                        "id": 77002,
+                        "slug": "deploymatic-multi",
+                        "name": "DeployMatic (multi)",
+                        "html_url": "https://github.com/apps/deploymatic-multi",
+                        "pem": pem,
+                        "webhook_secret": "whsec_multi",
+                        "owner": { "login": "octocat" }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/app/installations/{id}",
+            get(move |AxumPath(id): AxumPath<u64>| async move {
+                match account_of(id) {
+                    Some(login) => (
+                        StatusCode::OK,
+                        Json(json!({ "id": id, "account": { "login": login } })),
+                    ),
+                    None => (StatusCode::NOT_FOUND, Json(json!({ "message": "Not Found" }))),
+                }
+            }),
+        )
+        .route(
+            "/app/installations/{id}/access_tokens",
+            post(|AxumPath(id): AxumPath<u64>| async move {
+                Json(json!({ "token": format!("tok-{id}") }))
+            }),
+        )
+        .route(
+            "/installation/repositories",
+            get(|headers: AxumHeaders| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let repos = match auth {
+                    "Bearer tok-999" => json!([{ "full_name": "acme-org/api", "default_branch": "main", "private": true }]),
+                    "Bearer tok-888" => json!([{ "full_name": "beta-org/web", "default_branch": "trunk", "private": false }]),
+                    _ => json!([{ "full_name": "stale/should-not-appear", "default_branch": "main", "private": false }]),
+                };
+                Json(json!({ "repositories": repos }))
+            }),
+        );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock github");
+    let mock_addr = mock_listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_gh).await;
+    });
+    let mock_api_base = format!("http://{mock_addr}");
+
+    let h = start_admin(0).await;
+    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let manifest: Value = h
+        .http
+        .post(format!("{}/api/admin/integrations/github/manifest", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .header("x-csrf-token", &owner_csrf)
+        .json(&json!({ "org": "", "api_base": mock_api_base }))
+        .send()
+        .await
+        .expect("manifest post")
+        .json()
+        .await
+        .expect("manifest json");
+    let state = manifest["state"].as_str().expect("state");
+    let cb = h
+        .http
+        .get(format!(
+            "{}/admin/github/callback?code=multicode&state={state}",
+            h.base
+        ))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("callback");
+    assert_eq!(cb.status(), StatusCode::SEE_OTHER);
+
+    for id in [777, 888, 999] {
+        let inst = h
+            .http
+            .get(format!(
+                "{}/admin/github/install-callback?installation_id={id}&setup_action=install",
+                h.base
+            ))
+            .header(reqwest::header::COOKIE, &owner_cookie)
+            .send()
+            .await
+            .expect("install callback");
+        assert_eq!(
+            inst.headers()
+                .get(reqwest::header::LOCATION)
+                .expect("location header"),
+            "/integrations/?github=connected"
+        );
+    }
+
+    // One App, two accounts: the reinstall on acme-org replaced 777.
+    let integ: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("get integrations")
+        .json()
+        .await
+        .expect("integrations json");
+    let apps = integ["github_apps"].as_array().expect("github_apps array");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["installation_id"], 999);
+    assert_eq!(apps[0]["account_login"], "acme-org");
+    assert_eq!(
+        apps[0]["installations"],
+        json!([
+            { "installation_id": 999, "account_login": "acme-org" },
+            { "installation_id": 888, "account_login": "beta-org" }
+        ])
+    );
+
+    // Repository suggestions come from every installation.
+    let repos: Value = h
+        .http
+        .get(format!("{}/api/admin/integrations/github/repos", h.base))
+        .header(reqwest::header::COOKIE, &owner_cookie)
+        .send()
+        .await
+        .expect("repos")
+        .json()
+        .await
+        .expect("repos json");
+    assert_eq!(repos["connected"], true);
+    let names: Vec<&str> = repos["repos"]
+        .as_array()
+        .expect("repos array")
+        .iter()
+        .filter_map(|r| r["full_name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["acme-org/api", "beta-org/web"]);
+    assert!(repos.get("error").is_none(), "unexpected error: {repos}");
+}
+
+#[tokio::test]
 async fn github_app_manifest_connect_install_and_disconnect_lifecycle() {
     use axum::extract::Path as AxumPath;
     use axum::routing::post;

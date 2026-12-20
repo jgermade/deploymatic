@@ -133,8 +133,14 @@
           </label>
           <input
             id="s-pass"
-            type="password"
-            autocomplete="new-password"
+            type="text"
+            class="secret-mask"
+            autocomplete="off"
+            spellcheck="false"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
+            data-form-type="other"
             :value="password"
             @input="password = $event.target.value"
           />

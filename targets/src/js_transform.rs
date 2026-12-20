@@ -105,6 +105,12 @@ pub fn run_js_transform(
             .set("version", version)
             .map_err(|e| format!("cannot set ctx.version: {e}"))?;
         js_ctx
+            .set(
+                "version_number",
+                crate::TriggerContext::version_number(version),
+            )
+            .map_err(|e| format!("cannot set ctx.version_number: {e}"))?;
+        js_ctx
             .set("kind", ctx_meta.kind.as_str())
             .map_err(|e| format!("cannot set ctx.kind: {e}"))?;
         js_ctx

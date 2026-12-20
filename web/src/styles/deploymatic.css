@@ -5463,3 +5463,41 @@ c79-entity-icon {
   color: var(--warn);
   font-size: var(--text-sm);
 }
+
+/* Secrets typed into the panel (API tokens, keys, service passwords) are text
+   inputs masked here rather than type="password", so browsers' password
+   managers neither offer saved logins nor offer to save them. */
+input.secret-mask:not(.revealed) {
+  -webkit-text-security: disc;
+}
+
+/* Fetch headers: name, value source, value, remove. */
+.header-add {
+  margin-bottom: 6px;
+}
+.header-rows {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.asset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 640px) {
+  .header-row {
+    grid-template-columns: minmax(0, 1fr) 7.5rem auto;
+  }
+  .header-row > :nth-child(3) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

@@ -86,9 +86,19 @@ impl TriggerContext {
             .map(str::to_owned)
     }
 
+    /// `version` without a leading `v`/`V` when a digit follows it
+    /// (`v1.2.3` → `1.2.3`); any other version is returned as is.
+    pub fn version_number(version: &str) -> &str {
+        match version.strip_prefix(['v', 'V']) {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest,
+            _ => version,
+        }
+    }
+
     /// Renders a safe template string by substituting only explicit allowlisted
-    /// placeholders (`{{version}}`, `{{tag}}`, `{{branch}}`, `{{sha}}`,
-    /// `{{short_sha}}`, `{{repo}}`). Never evaluates expressions or invokes a shell.
+    /// placeholders (`{{version}}`, `{{version_number}}`, `{{tag}}`, `{{branch}}`,
+    /// `{{sha}}`, `{{short_sha}}`, `{{repo}}`). Never evaluates expressions or
+    /// invokes a shell.
     pub fn render_template(&self, template: &str, version: &str) -> String {
         let short_sha = self
             .sha
@@ -96,6 +106,7 @@ impl TriggerContext {
             .map(|s| &s[..s.len().min(7)])
             .unwrap_or("");
         template
+            .replace("{{version_number}}", Self::version_number(version))
             .replace("{{version}}", version)
             .replace("{{tag}}", self.tag.as_deref().unwrap_or(""))
             .replace("{{branch}}", self.branch.as_deref().unwrap_or(""))
