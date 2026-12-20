@@ -64,7 +64,8 @@ HOST_PORT="${DEPLOYMATIC_PORT:-8080}"
 NAMESPACE="${DEPLOYMATIC_NAMESPACE:-deploymatic}"
 INGRESS_CLASS=""
 # How the ingress gets its certificate: issuer (cert-manager), secret, certresolver
-# (Traefik ACME) or none; TLS_VALUE names the issuer, Secret or resolver.
+# (Traefik ACME), traefikdefault (detected only: Traefik's default TLSStore certificate)
+# or none; TLS_VALUE names the issuer, Secret or resolver.
 TLS_MODE=""
 TLS_VALUE=""
 ACTION=""
@@ -1036,8 +1037,9 @@ detect_ingress_class() {
   [ "$(printf '%s\n' "$_classes" | awk 'NF' | wc -l)" -eq 1 ] && printf '%s\n' "$_classes" | awk 'NF { print $1 }'
 }
 
-# covers_domain SAN_LIST: true when a DNS name of the certificate matches $DOMAIN
-# (exactly, or as a wildcard one level up).
+# covers_domain SAN_LIST: true when a DNS name of the certificate (one per line, or
+# comma-separated, with or without "DNS:") matches $DOMAIN exactly, or as a wildcard
+# one level up.
 covers_domain() {
   _parent="${DOMAIN#*.}"
   printf '%s\n' "$1" | tr ',' '\n' | sed 's/^ *DNS://; s/ *$//' | while read -r _san; do
@@ -1045,40 +1047,79 @@ covers_domain() {
   done | grep -q yes
 }
 
+# secret_covers_domain NAMESPACE NAME: true when the TLS Secret's certificate covers
+# $DOMAIN. Reads the SANs from `openssl x509 -text`, which LibreSSL (macOS) also has,
+# unlike `-ext`.
+secret_covers_domain() {
+  _sans="$(kubectl get secret -n "$1" "$2" -o jsonpath='{.data.tls\.crt}' 2>/dev/null \
+    | base64 -d 2>/dev/null | openssl x509 -noout -text 2>/dev/null \
+    | grep -o 'DNS:[^,[:space:]]*' || true)"
+  [ -n "$_sans" ] && covers_domain "$_sans"
+}
+
 # A TLS Secret in $NAMESPACE whose certificate covers $DOMAIN (ingresses only use
 # Secrets from their own namespace).
 detect_tls_secret() {
-  command -v openssl >/dev/null 2>&1 || return 0
   for _name in $(kubectl get secrets -n "$NAMESPACE" --field-selector type=kubernetes.io/tls -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-    _sans="$(kubectl get secret -n "$NAMESPACE" "$_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null \
-      | base64 -d 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null | sed -n '2,$p')"
-    if [ -n "$_sans" ] && covers_domain "$_sans"; then printf '%s' "$_name"; return 0; fi
+    if secret_covers_domain "$NAMESPACE" "$_name"; then printf '%s' "$_name"; return 0; fi
   done
 }
 
-# A cert-manager ClusterIssuer: the only one, else the first with "prod" in its name.
+# A TLS Secret in another namespace that covers $DOMAIN, as NAMESPACE/NAME: an ingress
+# in $NAMESPACE cannot use it, but the user should know it is there.
+detect_foreign_tls_secret() {
+  kubectl get secrets -A --field-selector type=kubernetes.io/tls -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+    | while read -r _ns _name; do
+        [ -n "$_name" ] && [ "$_ns" != "$NAMESPACE" ] || continue
+        if secret_covers_domain "$_ns" "$_name"; then printf '%s/%s' "$_ns" "$_name"; break; fi
+      done
+}
+
+# The Secret of Traefik's default TLSStore, as NAMESPACE/NAME, when its certificate
+# covers $DOMAIN: Traefik then serves it for any TLS router without its own certificate.
+detect_traefik_default_cert() {
+  for _crd in tlsstores.traefik.io tlsstores.traefik.containo.us; do
+    kubectl get "$_crd" -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.defaultCertificate.secretName}{"\n"}{end}' 2>/dev/null \
+      | while read -r _ns _store _secret; do
+          [ "$_store" = "default" ] && [ -n "$_secret" ] || continue
+          if secret_covers_domain "$_ns" "$_secret"; then printf '%s/%s' "$_ns" "$_secret"; break; fi
+        done
+  done | head -n 1
+}
+
+# A cert-manager ClusterIssuer: the only one, else the first with "prod" in its name,
+# else the first that is not a staging one.
 detect_cluster_issuer() {
   _issuers="$(kubectl get clusterissuers.cert-manager.io -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
   [ -n "$_issuers" ] || return 0
   if [ "$(printf '%s\n' "$_issuers" | awk 'NF' | wc -l)" -eq 1 ]; then printf '%s' "$_issuers" | awk 'NF { print; exit }'; return 0; fi
-  printf '%s\n' "$_issuers" | grep -i prod | grep -iv staging | head -n 1
+  _issuer="$(printf '%s\n' "$_issuers" | grep -i prod | grep -iv staging | head -n 1)"
+  [ -n "$_issuer" ] || _issuer="$(printf '%s\n' "$_issuers" | awk 'NF' | grep -iv staging | head -n 1)"
+  printf '%s' "$_issuer"
 }
 
-# A Traefik ACME resolver, from the arguments of the Traefik deployment
-# (--certificatesresolvers.<name>.acme...).
+# A Traefik ACME resolver, from the arguments of the Traefik Deployment or DaemonSet
+# (--certificatesresolvers.<name>.acme...; Helm values and k3s HelmChartConfig end
+# up there too).
 detect_traefik_resolver() {
-  kubectl get deployments -A -o jsonpath='{range .items[*].spec.template.spec.containers[*]}{.args}{"\n"}{end}' 2>/dev/null \
-    | tr ',' '\n' | sed -n 's/.*--certificatesresolvers\.\([A-Za-z0-9_-]*\)\..*/\1/p' | head -n 1
+  for _kind in deployments daemonsets; do
+    kubectl get "$_kind" -A -o jsonpath='{range .items[*].spec.template.spec.containers[*]}{.args}{"\n"}{end}' 2>/dev/null || true
+  done | tr ',' '\n' | sed -n 's/.*--certificatesresolvers\.\([A-Za-z0-9_-]*\)\..*/\1/p' | head -n 1
 }
 
 # Picks how the ingress gets its certificate, unless --tls-* / --no-tls said it:
-# an existing Secret for the domain, else cert-manager, else a Traefik resolver.
+# an existing Secret for the domain, else Traefik's default certificate when it covers
+# the domain, else cert-manager, else a Traefik resolver.
 choose_ingress_tls() {
   [ -n "$TLS_MODE" ] && return 0
   step "Looking for a certificate source for ${DOMAIN}"
+  command -v openssl >/dev/null 2>&1 \
+    || warn "'openssl' was not found: existing certificates cannot be checked for ${DOMAIN}"
   _found_mode=""; _found_value=""
   if _v="$(detect_tls_secret)" && [ -n "$_v" ]; then
     _found_mode="secret"; _found_value="$_v"; _what="the TLS Secret ${_v} (covers ${DOMAIN})"
+  elif _v="$(detect_traefik_default_cert)" && [ -n "$_v" ]; then
+    _found_mode="traefikdefault"; _found_value="$_v"; _what="Traefik's default certificate, the Secret ${_v} (covers ${DOMAIN})"
   elif _v="$(detect_cluster_issuer)" && [ -n "$_v" ]; then
     _found_mode="issuer"; _found_value="$_v"; _what="the cert-manager ClusterIssuer ${_v}"
   elif _v="$(detect_traefik_resolver)" && [ -n "$_v" ]; then
@@ -1088,7 +1129,11 @@ choose_ingress_tls() {
     ok "found ${_what}"
     if ask "Use it for ${DOMAIN}?" y; then TLS_MODE="$_found_mode"; TLS_VALUE="$_found_value"; return 0; fi
   else
-    warn "found no TLS Secret for ${DOMAIN} in ${NAMESPACE}, no cert-manager ClusterIssuer and no Traefik ACME resolver"
+    warn "found no certificate source for ${DOMAIN}: checked TLS Secrets in ${NAMESPACE}, Traefik's default TLSStore, cert-manager ClusterIssuers and Traefik ACME resolvers"
+    if _v="$(detect_foreign_tls_secret)" && [ -n "$_v" ]; then
+      info "  The TLS Secret ${_v} covers ${DOMAIN}, but an ingress only uses Secrets from its own"
+      info "  namespace: copy it into ${NAMESPACE} (or issue one there) and choose option 2."
+    fi
   fi
   if ! has_tty || [ "$ASSUME_YES" -eq 1 ]; then
     die "the ingress needs a certificate: pass --tls-issuer, --tls-secret, --tls-certresolver or --no-tls"
@@ -1156,6 +1201,11 @@ helm_install() {
           --set-string 'ingress.annotations.traefik\.ingress\.kubernetes\.io/router\.tls=true' \
           --set-string 'ingress.annotations.traefik\.ingress\.kubernetes\.io/router\.tls\.certresolver='"$TLS_VALUE" \
           --set-string "ingress.tls[0].hosts[0]=${DOMAIN}" ;;
+      traefikdefault)
+        set -- "$@" \
+          --set-string 'ingress.annotations.traefik\.ingress\.kubernetes\.io/router\.entrypoints=websecure' \
+          --set-string 'ingress.annotations.traefik\.ingress\.kubernetes\.io/router\.tls=true' \
+          --set-string "ingress.tls[0].hosts[0]=${DOMAIN}" ;;
     esac
   fi
   step "Installing the ${RELEASE_NAME} release in ${NAMESPACE}"
@@ -1170,6 +1220,7 @@ helm_install() {
   else
     case "$TLS_MODE" in
       issuer) info "  cert-manager issues ${RELEASE_NAME}-tls; check: kubectl get certificate -n ${NAMESPACE}" ;;
+      traefikdefault) info "  Traefik serves its default certificate (${TLS_VALUE}) for ${DOMAIN}." ;;
       certresolver) info "  Traefik requests the certificate on the first HTTPS request (resolver ${TLS_VALUE})." ;;
       none) info "  The ingress has no certificate: terminate TLS for ${DOMAIN} in front of the cluster." ;;
     esac
