@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-artifact"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "base64 0.22.1",
  "deploymatic-config",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-config"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "regex",
  "serde",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-oidc"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "deploymatic-config",
  "deploymatic-policy",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-policy"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "deploymatic-config",
  "serde",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-store"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "deploymatic-config",
  "rusqlite",
@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-targets"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "aws-config",
  "aws-sdk-cloudfront",
