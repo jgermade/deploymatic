@@ -779,9 +779,61 @@ struct StoredGithubIntegration {
     /// organization the owner chose on GitHub's install page.
     #[serde(default)]
     account_login: Option<String>,
+    /// Installations on other accounts than the one in `installation_id`: a
+    /// public App can be installed on several organizations, one installation
+    /// each. Every install callback adds or updates its account here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    installations: Vec<StoredGithubInstallation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredGithubInstallation {
+    installation_id: u64,
+    #[serde(default)]
+    account_login: Option<String>,
 }
 
 impl StoredGithubIntegration {
+    /// Every installation of the App, `installation_id` first, without duplicates.
+    fn all_installations(&self) -> Vec<(u64, Option<&str>)> {
+        let mut out: Vec<(u64, Option<&str>)> = Vec::new();
+        if self.installation_id > 0 {
+            out.push((self.installation_id, self.repo_account()));
+        }
+        for i in &self.installations {
+            if i.installation_id > 0 && !out.iter().any(|(id, _)| *id == i.installation_id) {
+                out.push((
+                    i.installation_id,
+                    i.account_login.as_deref().filter(|s| !s.is_empty()),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Records an installation GitHub verified on `account`. An App has one
+    /// installation per account, so a new one replaces any older for the same
+    /// account (uninstalled and installed again).
+    fn add_installation(&mut self, installation_id: u64, account: String) {
+        let same = |login: Option<&str>| login.is_some_and(|l| l.eq_ignore_ascii_case(&account));
+        if self.installation_id == 0
+            || self.installation_id == installation_id
+            || same(self.account_login.as_deref())
+        {
+            self.installation_id = installation_id;
+            self.account_login = Some(account);
+            self.installations
+                .retain(|i| i.installation_id != installation_id);
+            return;
+        }
+        self.installations
+            .retain(|i| i.installation_id != installation_id && !same(i.account_login.as_deref()));
+        self.installations.push(StoredGithubInstallation {
+            installation_id,
+            account_login: Some(account),
+        });
+    }
+
     fn install_url(&self) -> Option<String> {
         let slug = self.app_slug.as_deref().filter(|s| !s.is_empty())?;
         Some(format!("https://github.com/apps/{slug}/installations/new"))
@@ -840,6 +892,10 @@ fn github_integration_json(g: &StoredGithubIntegration) -> serde_json::Value {
         "owner_login": g.owner_login.as_deref().unwrap_or(""),
         "account_login": g.account_login.as_deref().unwrap_or(""),
         "install_url": g.install_url().unwrap_or_default(),
+        "installations": g.all_installations().into_iter().map(|(id, account)| json!({
+            "installation_id": id,
+            "account_login": account.unwrap_or(""),
+        })).collect::<Vec<_>>(),
         "connected": g.is_connected(),
         "has_private_key": g.private_key_pem.as_deref().is_some_and(|v| !v.is_empty()),
         "has_webhook_secret": g.webhook_secret.as_deref().is_some_and(|v| !v.is_empty()),
@@ -1117,6 +1173,13 @@ async fn integrations_github_post<B: Backends>(
         html_url: existing.as_ref().and_then(|e| e.html_url.clone()),
         owner_login: existing.as_ref().and_then(|e| e.owner_login.clone()),
         account_login: existing.as_ref().and_then(|e| e.account_login.clone()),
+        installations: existing
+            .as_ref()
+            .map(|e| e.installations.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i.installation_id != body.installation_id)
+            .collect(),
     };
 
     let audit_app_id = stored.app_id;
@@ -1366,6 +1429,7 @@ async fn github_manifest_callback<B: Backends>(
         html_url: (!converted.html_url.is_empty()).then_some(converted.html_url.clone()),
         owner_login: converted.owner_login.clone(),
         account_login: None,
+        installations: Vec::new(),
     };
     let install_url = stored.install_url();
     let audit_app_id = stored.app_id;
@@ -1492,10 +1556,10 @@ async fn github_install_callback<B: Backends>(
             })
             .unwrap_or(list.len() - 1)
     });
-    list[target_idx].installation_id = q.installation_id;
     let account_login = verified.map(|(_, login)| login);
-    if account_login.is_some() {
-        list[target_idx].account_login = account_login.clone();
+    match &account_login {
+        Some(login) => list[target_idx].add_installation(q.installation_id, login.clone()),
+        None => list[target_idx].installation_id = q.installation_id,
     }
     let updated_app_id = list[target_idx].app_id;
 
@@ -1644,19 +1708,24 @@ async fn integrations_github_repos_get<B: Backends>(
     let mut errors = Vec::new();
     for g in &connected_apps {
         let pem = g.private_key_pem.as_deref().unwrap_or("");
-        match list_installation_repos(g.app_id, g.installation_id, pem, g.effective_api_base())
-            .await
-        {
-            Ok(repos) => {
-                for r in repos {
-                    if seen.insert(r.full_name.clone()) {
-                        all_repos.push(r);
+        for (installation_id, account) in g.all_installations() {
+            match list_installation_repos(g.app_id, installation_id, pem, g.effective_api_base())
+                .await
+            {
+                Ok(repos) => {
+                    for r in repos {
+                        if seen.insert(r.full_name.clone()) {
+                            all_repos.push(r);
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                tracing::warn!(app_id = g.app_id, error = %e, "cannot list GitHub installation repositories");
-                errors.push(e);
+                Err(e) => {
+                    tracing::warn!(app_id = g.app_id, installation_id, error = %e, "cannot list GitHub installation repositories");
+                    errors.push(match account {
+                        Some(a) => format!("{a}: {e}"),
+                        None => e,
+                    });
+                }
             }
         }
     }
@@ -1704,24 +1773,30 @@ async fn integrations_github_branches_get<B: Backends>(
             .ok()
             .flatten(),
     );
-    let mut connected_apps: Vec<&StoredGithubIntegration> =
-        list.iter().filter(|g| g.is_connected()).collect();
-    if connected_apps.is_empty() {
+    // Every (App, installation) pair; the ones on the repository's owner first,
+    // so one call is usually enough when several organizations are connected.
+    let owner_login = owner.as_str();
+    let mut candidates: Vec<(&StoredGithubIntegration, u64, bool)> = list
+        .iter()
+        .filter(|g| g.is_connected())
+        .flat_map(|g| {
+            g.all_installations().into_iter().map(move |(id, account)| {
+                let on_owner = account.is_some_and(|login| login.eq_ignore_ascii_case(owner_login));
+                (g, id, on_owner)
+            })
+        })
+        .collect();
+    if candidates.is_empty() {
         return json_ok(json!({ "branches": [] }));
     }
-
-    // Try matching owner_login first so we avoid extra API calls when multiple orgs are connected.
-    connected_apps.sort_by_key(|g| {
-        !g.repo_account()
-            .is_some_and(|login| login.eq_ignore_ascii_case(&owner))
-    });
+    candidates.sort_by_key(|&(_, _, on_owner)| !on_owner);
 
     let mut last_err = None;
-    for g in connected_apps {
+    for (g, installation_id, _) in candidates {
         let pem = g.private_key_pem.as_deref().unwrap_or("");
         match list_repo_branches(
             g.app_id,
-            g.installation_id,
+            installation_id,
             pem,
             g.effective_api_base(),
             &owner,

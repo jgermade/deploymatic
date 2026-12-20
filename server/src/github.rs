@@ -443,7 +443,10 @@ pub async fn installation_account(
         .ok_or_else(|| "GitHub installation has no account login".to_owned())
 }
 
-/// Lists repositories accessible to the connected GitHub App installation.
+/// Pages of 100 repositories read per installation (up to 1000 repositories).
+const MAX_REPO_PAGES: u32 = 10;
+
+/// Lists repositories accessible to a GitHub App installation.
 pub async fn list_installation_repos(
     app_id: u64,
     installation_id: u64,
@@ -453,31 +456,34 @@ pub async fn list_installation_repos(
     let client = github_http_client()?;
     let token = fetch_installation_token(&client, api_base, app_id, installation_id, pem).await?;
     let base = api_base.trim_end_matches('/');
-    let url = format!("{base}/installation/repositories?per_page=100");
-    let res = client
-        .get(&url)
-        .bearer_auth(&token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-        .send()
-        .await
-        .map_err(|e| format!("GitHub repositories request failed: {e}"))?;
-    if !res.status().is_success() {
-        return Err(format!(
-            "GitHub repositories request returned HTTP {}",
-            res.status()
-        ));
-    }
-    let val: serde_json::Value = res
-        .json()
-        .await
-        .map_err(|e| format!("invalid GitHub repositories JSON: {e}"))?;
     let mut repos = Vec::new();
-    if let Some(arr) = val
-        .get("repositories")
-        .and_then(serde_json::Value::as_array)
-    {
-        for item in arr {
+    // 100 per page (GitHub's maximum); stop at the first short page.
+    for page in 1..=MAX_REPO_PAGES {
+        let url = format!("{base}/installation/repositories?per_page=100&page={page}");
+        let res = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .send()
+            .await
+            .map_err(|e| format!("GitHub repositories request failed: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!(
+                "GitHub repositories request returned HTTP {}",
+                res.status()
+            ));
+        }
+        let val: serde_json::Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid GitHub repositories JSON: {e}"))?;
+        let items = val
+            .get("repositories")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for item in items {
             let Some(full_name) = item.get("full_name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
@@ -495,6 +501,9 @@ pub async fn list_installation_repos(
                 default_branch,
                 private,
             });
+        }
+        if items.len() < 100 {
+            break;
         }
     }
     repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
