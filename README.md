@@ -99,8 +99,11 @@ DeployMatic in one of three ways (`--method`):
   in the namespace that covers the domain (wildcards included), else Traefik's default
   TLSStore certificate when it covers the domain, else a cert-manager ClusterIssuer,
   else a Traefik ACME resolver (Deployment or DaemonSet arguments); or pass `--tls-secret`, `--tls-issuer`,
-  `--tls-certresolver` or `--no-tls`. Without one, the ingress controller serves its
-  self-signed default certificate.
+  `--tls-certresolver` or `--no-tls`. When the cluster has none of them, it offers
+  `--letsencrypt`: it installs cert-manager (pinned version) and a Let's Encrypt
+  ClusterIssuer that answers HTTP-01 through the ingress class (the domain must point to
+  the cluster and port 80 be reachable). Without a certificate, the ingress controller
+  serves its self-signed default one.
 
 A new install asks for the **domain** the admin panel is reached at
 (`--domain deploy.example.com`; `localhost` for a local trial), writes a configuration
