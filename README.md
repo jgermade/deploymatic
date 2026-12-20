@@ -96,8 +96,9 @@ DeployMatic in one of three ways (`--method`):
 - **helm**: the release's signed chart in the current `kubectl` context
   (`--namespace`, default `deploymatic`). It offers an ingress for the domain (the
   cluster's default IngressClass is detected) and finds its certificate: a TLS Secret
-  in the namespace that covers the domain (wildcards included), else a cert-manager
-  ClusterIssuer, else a Traefik ACME resolver; or pass `--tls-secret`, `--tls-issuer`,
+  in the namespace that covers the domain (wildcards included), else Traefik's default
+  TLSStore certificate when it covers the domain, else a cert-manager ClusterIssuer,
+  else a Traefik ACME resolver (Deployment or DaemonSet arguments); or pass `--tls-secret`, `--tls-issuer`,
   `--tls-certresolver` or `--no-tls`. Without one, the ingress controller serves its
   self-signed default certificate.
 
