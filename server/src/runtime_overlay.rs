@@ -111,6 +111,38 @@ fn secret_ref(name: &str, secrets: &HashMap<String, String>) -> SecretRef {
     }
 }
 
+/// Extra headers of an HTTPS fetch: `[{ "name", "value" }]` for literal text,
+/// `[{ "name", "secret" }]` for a stored secret. Names and values were checked
+/// when the deploy was saved; the fetch checks them again before sending.
+fn fetch_headers(
+    fetch: &Value,
+    secrets: &HashMap<String, String>,
+) -> Vec<deploymatic_targets::fetch::FetchHeader> {
+    use deploymatic_targets::fetch::{FetchHeader, FetchHeaderValue};
+    fetch
+        .get("headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            let name = h.get("name").and_then(Value::as_str)?.trim().to_owned();
+            if name.is_empty() {
+                return None;
+            }
+            let secret = h
+                .get("secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let value = match secret {
+                Some(secret) => FetchHeaderValue::Secret(secret_ref(secret, secrets)),
+                None => FetchHeaderValue::Text(h.get("value").and_then(Value::as_str)?.to_owned()),
+            };
+            Some(FetchHeader { name, value })
+        })
+        .collect()
+}
+
 fn extract_fetch_source(val: &Value, secrets: &HashMap<String, String>) -> Option<FetchSource> {
     let primary = val
         .get("fetches")
@@ -148,6 +180,7 @@ fn extract_fetch_source(val: &Value, secrets: &HashMap<String, String>) -> Optio
                 url_template,
                 expected_sha256,
                 auth_token,
+                headers: fetch_headers(primary, secrets),
             })
         }
         "github_release" => {
@@ -1001,6 +1034,46 @@ projects:
             deploymatic_targets::fetch::MAX_ASSET_WAIT_SECS
         );
         assert_eq!(fetch(json!({ "asset_wait_secs": "10" })), 0);
+    }
+
+    #[test]
+    fn https_fetch_headers_take_text_or_a_stored_secret() {
+        use deploymatic_targets::fetch::{FetchHeader, FetchHeaderValue};
+        let secrets = HashMap::from([("gl-token".to_owned(), "glpat-1".to_owned())]);
+        let val = json!({ "fetches": [{
+            "source": "https",
+            "url": "https://dl.example.com/a.tgz",
+            "headers": [
+                { "name": "PRIVATE-TOKEN", "secret": "gl-token" },
+                { "name": "Accept", "value": "application/octet-stream" },
+                { "name": "X-Gone", "secret": "deleted" },
+                { "name": "", "value": "ignored" }
+            ]
+        }] });
+        let Some(FetchSource::Https { headers, .. }) = extract_fetch_source(&val, &secrets) else {
+            panic!("expected an HTTPS fetch");
+        };
+        assert_eq!(headers.len(), 3);
+        match &headers[0] {
+            FetchHeader {
+                name,
+                value: FetchHeaderValue::Secret(s),
+            } if name == "PRIVATE-TOKEN" => assert_eq!(s.resolve(), Ok("glpat-1")),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            headers[1],
+            FetchHeader {
+                name: "Accept".into(),
+                value: FetchHeaderValue::Text("application/octet-stream".into()),
+            }
+        );
+        // A deleted secret stays referenced, so the fetch fails instead of
+        // going out without it.
+        match &headers[2].value {
+            FetchHeaderValue::Secret(s) => assert!(s.resolve().is_err()),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

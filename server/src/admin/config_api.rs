@@ -2900,6 +2900,7 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(p) = non_empty_str(f.get("version_pattern")) {
                 check_pattern(&p).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
             }
+            check_fetch_headers(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
         }
     }
     if let Some(triggers) = config.get("triggers").and_then(serde_json::Value::as_array) {
@@ -2930,6 +2931,67 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(env) = non_empty_str(d.get("environment")) {
                 env_ok(&env, "Delivery environment")?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a fetch's extra headers: only on HTTPS fetches, at most
+/// `MAX_FETCH_HEADERS`, valid and unreserved names without duplicates (nor
+/// `Authorization` next to an access token), and each a literal `value` or a
+/// `secret` name.
+fn check_fetch_headers(fetch: &serde_json::Value) -> Result<(), String> {
+    use deploymatic_targets::fetch::{
+        MAX_FETCH_HEADERS, check_fetch_header_name, check_fetch_header_text,
+    };
+    let Some(headers) = fetch.get("headers") else {
+        return Ok(());
+    };
+    let headers = headers
+        .as_array()
+        .ok_or_else(|| "headers must be a list.".to_owned())?;
+    if headers.is_empty() {
+        return Ok(());
+    }
+    if fetch.get("source").and_then(serde_json::Value::as_str) != Some("https") {
+        return Err("only HTTPS fetches take headers.".to_owned());
+    }
+    if headers.len() > MAX_FETCH_HEADERS {
+        return Err(format!("at most {MAX_FETCH_HEADERS} headers."));
+    }
+    let has_token = fetch
+        .get("auth_secret")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let mut seen: Vec<String> = Vec::new();
+    for h in headers {
+        let name = h
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        check_fetch_header_name(name).map_err(|e| format!("{e}."))?;
+        let lower = name.to_ascii_lowercase();
+        if seen.contains(&lower) {
+            return Err(format!("header {name} is set twice."));
+        }
+        if lower == "authorization" && has_token {
+            return Err(
+                "the access token already sets Authorization: remove one of them.".to_owned(),
+            );
+        }
+        seen.push(lower);
+        let secret = h.get("secret").and_then(serde_json::Value::as_str);
+        let value = h.get("value").and_then(serde_json::Value::as_str);
+        match (secret.map(str::trim).filter(|s| !s.is_empty()), value) {
+            (Some(_), Some(v)) if !v.is_empty() => {
+                return Err(format!("header {name}: a value or a secret, not both."));
+            }
+            (Some(_), _) => {}
+            (None, Some(v)) => {
+                check_fetch_header_text(v).map_err(|e| format!("header {name}: {e}."))?;
+            }
+            (None, None) => return Err(format!("header {name} has no value.")),
         }
     }
     Ok(())
@@ -3209,18 +3271,35 @@ struct UpsertSecretBody {
     value: String,
 }
 
-/// Secrets a deploy config's fetches reference (`auth_secret`).
+/// Secrets a deploy config's fetches reference (`auth_secret` and header
+/// `secret`s).
 fn fetch_secrets(config: &serde_json::Value) -> Vec<String> {
-    config
+    let mut names: Vec<String> = Vec::new();
+    let fetches = config
         .get("fetches")
         .and_then(serde_json::Value::as_array)
         .into_iter()
-        .flatten()
-        .filter_map(|f| f.get("auth_secret").and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+        .flatten();
+    for f in fetches {
+        let headers = f
+            .get("headers")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|h| h.get("secret"));
+        for name in std::iter::once(f.get("auth_secret"))
+            .flatten()
+            .chain(headers)
+            .filter_map(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
 }
 
 /// Fails with a 400 response naming the first secret that does not exist.
@@ -3749,4 +3828,88 @@ async fn webhooks_delete<B: Backends>(
         "ok": true,
         "message": format!("Removed custom webhook trigger for {project}/{environment}."),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_fetch_headers, fetch_secrets};
+    use serde_json::json;
+
+    fn https(headers: serde_json::Value) -> serde_json::Value {
+        json!({ "source": "https", "url": "https://dl.example.com/a.tgz", "headers": headers })
+    }
+
+    #[test]
+    fn fetch_headers_accept_text_and_secrets() {
+        let f = https(json!([
+            { "name": "PRIVATE-TOKEN", "secret": "gl-token" },
+            { "name": "Accept", "value": "application/octet-stream" },
+            { "name": "X-Version", "value": "{{version}}" }
+        ]));
+        assert_eq!(check_fetch_headers(&f), Ok(()));
+        assert_eq!(check_fetch_headers(&json!({ "source": "oci" })), Ok(()));
+        assert_eq!(
+            check_fetch_headers(&json!({ "source": "oci", "headers": [] })),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn fetch_headers_reject_unsafe_or_ambiguous_entries() {
+        let err = |f: serde_json::Value| check_fetch_headers(&f).expect_err("must be rejected");
+        assert!(
+            err(json!({ "source": "github_release", "headers": [{ "name": "A", "value": "b" }] }))
+                .contains("only HTTPS")
+        );
+        for name in [
+            "Host",
+            "cookie",
+            "Proxy-Foo",
+            "Content-Length",
+            "Bad Name",
+            "",
+        ] {
+            err(https(json!([{ "name": name, "value": "x" }])));
+        }
+        assert!(
+            err(https(json!([{ "name": "X-A", "value": "1\r\nX-B: 2" }]))).contains("line break")
+        );
+        assert!(
+            err(https(
+                json!([{ "name": "X-A", "value": "1" }, { "name": "x-a", "value": "2" }])
+            ))
+            .contains("twice")
+        );
+        assert!(
+            err(https(
+                json!([{ "name": "X-A", "value": "1", "secret": "s" }])
+            ))
+            .contains("not both")
+        );
+        assert!(err(https(json!([{ "name": "X-A" }]))).contains("no value"));
+        let mut with_token = https(json!([{ "name": "Authorization", "secret": "s" }]));
+        with_token["auth_secret"] = json!("tok");
+        assert!(err(with_token).contains("access token"));
+        let many: Vec<_> = (0..21)
+            .map(|i| json!({ "name": format!("X-{i}"), "value": "v" }))
+            .collect();
+        assert!(err(https(json!(many))).contains("at most"));
+    }
+
+    #[test]
+    fn fetch_secrets_include_header_secrets_once() {
+        let cfg = json!({ "fetches": [{
+            "source": "https",
+            "auth_secret": "tok",
+            "headers": [
+                { "name": "X-A", "secret": "tok" },
+                { "name": "X-B", "secret": "other" },
+                { "name": "X-C", "value": "plain" }
+            ]
+        }] });
+        assert_eq!(
+            fetch_secrets(&cfg),
+            vec!["tok".to_owned(), "other".to_owned()]
+        );
+    }
 }
