@@ -50,6 +50,20 @@ pub enum TransformStep {
     },
 }
 
+impl TransformStep {
+    /// Short name for messages.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Subdir { .. } => "subdirectory",
+            Self::StripPrefix { .. } => "strip prefix",
+            Self::Rename { .. } => "rename",
+            Self::ExtractTar { .. } => "extract tar",
+            Self::ExtractZip { .. } => "extract zip",
+            Self::Js { .. } => "JavaScript",
+        }
+    }
+}
+
 /// Applies `steps` sequentially to `files`, enforcing strict path and size
 /// invariants at every step.
 pub fn apply(
@@ -69,7 +83,7 @@ pub fn apply_with_context(
     ctx: &crate::TriggerContext,
     version: &str,
 ) -> Result<Vec<ArtifactFile>, String> {
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
         files = match step {
             TransformStep::Subdir { path } => {
                 let rendered = ctx.render_template(path, version);
@@ -115,6 +129,17 @@ pub fn apply_with_context(
             }
         };
         enforce_limits(&files)?;
+        // Two files on one path: the later would replace the earlier in the
+        // bucket. Say which step made them meet.
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(dup) = files.iter().find(|f| !seen.insert(f.path.as_str())) {
+            return Err(format!(
+                "transform {} ({}) puts two files at {:?}: extract them into different folders or remove one",
+                i + 1,
+                step.label(),
+                dup.path
+            ));
+        }
     }
     Ok(files)
 }
@@ -1037,10 +1062,41 @@ mod tests {
         .expect("extract both");
         assert_eq!(paths(&out), ["index.html", "docs/index.html"]);
 
-        // Without `file`, every zip, as before.
-        let out = apply_with_context(files.clone(), &[step(None, Some("www"))], &ctx, "v1.2.3")
-            .expect("extract all");
-        assert_eq!(paths(&out), ["www/index.html", "www/index.html"]);
+        // Without `file`, every zip, as before: here both hold index.html, so
+        // they would meet in one folder.
+        let clash = apply_with_context(files.clone(), &[step(None, Some("www"))], &ctx, "v1.2.3")
+            .expect_err("two index.html in www/");
+        assert!(
+            clash.contains("transform 1 (extract zip) puts two files at \"www/index.html\""),
+            "{clash}"
+        );
+        let out = apply_with_context(
+            files.clone(),
+            &[
+                step(Some("app-1.2.3.zip"), Some("www")),
+                step(Some("docs.zip"), Some("www/docs")),
+            ],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect("different folders");
+        assert_eq!(paths(&out), ["www/index.html", "www/docs/index.html"]);
+
+        // A rename onto an existing path is caught at that step.
+        let rename_clash = apply_with_context(
+            out,
+            &[TransformStep::Rename {
+                from: "www/docs/index.html".into(),
+                to: "www/index.html".into(),
+            }],
+            &ctx,
+            "v1.2.3",
+        )
+        .expect_err("rename onto an existing file");
+        assert!(
+            rename_clash.contains("transform 1 (rename)"),
+            "{rename_clash}"
+        );
 
         let err = |s: TransformStep| {
             apply_with_context(files.clone(), &[s], &ctx, "v1.2.3").expect_err("must fail")
