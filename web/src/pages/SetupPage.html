@@ -195,8 +195,14 @@
             <label for="smtp-password">SMTP password (optional)</label>
             <input
               id="smtp-password"
-              type="password"
-              autocomplete="new-password"
+              type="text"
+              class="secret-mask"
+              autocomplete="off"
+              spellcheck="false"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore
+              data-form-type="other"
               :value="smtpPassword"
               @input="smtpPassword = $event.target.value"
             />

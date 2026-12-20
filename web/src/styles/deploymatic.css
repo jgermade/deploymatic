@@ -5463,3 +5463,10 @@ c79-entity-icon {
   color: var(--warn);
   font-size: var(--text-sm);
 }
+
+/* Secrets typed into the panel (API tokens, keys, service passwords) are text
+   inputs masked here rather than type="password", so browsers' password
+   managers neither offer saved logins nor offer to save them. */
+input.secret-mask:not(.revealed) {
+  -webkit-text-security: disc;
+}

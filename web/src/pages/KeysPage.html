@@ -298,12 +298,17 @@
       <div class="secret-input">
         <input
           id="sec-value"
-          :type="secretReveal ? 'text' : 'password'"
-          class="mono"
+          type="text"
+          class="mono secret-mask"
+          :class.revealed="secretReveal"
           required
           maxlength="8192"
-          autocomplete="new-password"
+          autocomplete="off"
           spellcheck="false"
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+          data-form-type="other"
           :value="secretValue"
           @input="secretValue = $event.target.value"
         />
