@@ -1,0 +1,159 @@
+{{- if .Values.selfUpdate.enabled }}
+{{- if not .Values.persistence.enabled }}
+{{- fail "selfUpdate.enabled needs persistence.enabled: without a volume, an update would start from an empty database" }}
+{{- end }}
+{{- $updater := include "deploymatic.updaterName" . }}
+# The server writes an update request here; the updater and its Job, the result.
+# No `data` on purpose: an upgrade must not touch what they wrote.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $updater }}
+  labels:
+    {{- include "deploymatic.updaterLabels" . | nindent 4 }}
+---
+# All the server gets: this one ConfigMap.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $updater }}-request
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $updater }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $updater }}-request
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $updater }}-request
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "deploymatic.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $updater }}
+  labels:
+    {{- include "deploymatic.updaterLabels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+# What `helm upgrade` of this chart needs in this namespace. It can write Secrets
+# (Helm keeps its releases in them) but cannot create or widen Roles: an update that
+# changes them fails, is rolled back, and has to be applied by hand.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $updater }}
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets, configmaps, services, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $updater }}
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $updater }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $updater }}
+    namespace: {{ .Release.Namespace }}
+{{- range .Values.rbac.namespaces }}
+{{- if ne .name $.Release.Namespace }}
+---
+# Helm re-applies the release's Role and RoleBinding here on every upgrade. The API
+# server only accepts that because they do not change.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $updater }}
+  namespace: {{ .name }}
+  labels:
+    {{- include "deploymatic.rbacLabels" $ | nindent 4 }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    resourceNames: [{{ include "deploymatic.fullname" $ }}, {{ $updater }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $updater }}
+  namespace: {{ .name }}
+  labels:
+    {{- include "deploymatic.rbacLabels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $updater }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $updater }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $updater }}
+  labels:
+    {{- include "deploymatic.updaterLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "deploymatic.updaterSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "deploymatic.updaterLabels" . | nindent 8 }}
+    spec:
+      {{- $job := include "deploymatic.updateJob" . | fromYaml }}
+      {{- if hasKey $job "Error" }}
+      {{- fail (printf "update Job template: %s" $job.Error) }}
+      {{- end }}
+      {{- include "deploymatic.updaterPod" (dict "root" . "args" (list "updater") "job" ($job | toJson)) | nindent 6 }}
+{{- end }}

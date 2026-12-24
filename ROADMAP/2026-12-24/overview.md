@@ -48,7 +48,7 @@ an explicit **4-stage pipeline**:
   values are never returned by the API, shown in the UI, logged or audited; config only
   holds references, resolved at runtime sync.
 
-## Status (2026-12-14)
+## Status (2026-12-24)
 
 - **Phases 0–3 (done)**:
   - Core, all 7 targets, RBAC, notifications, rate limiting, metrics, `SIGHUP` reload
@@ -118,9 +118,14 @@ an explicit **4-stage pipeline**:
 - **Cloudflare Pages target (done, 2026-12-24; ships in the release after v0.2.14)**:
   - `cloudflare_pages` publishes an artifact's files with a direct upload, from YAML or
     the admin panel. The store schema goes to v7.
+- **Updates from the panel for Helm installs (done, 2026-12-24; ships in the next
+  release, off by default)**:
+  - `selfUpdate.enabled` in the chart; see [updates.md](updates.md).
 - **Next**:
   - Try the `cloudflare_pages` target against a real Cloudflare project (so far only a
     fake API).
+  - Try a Helm self-update between two published releases on a test cluster before
+    enabling it in production.
   - Webhook target options (headers, method, payload template). Pending user approval,
     because they change the config schema.
   - Deciding whether the server should reject shared targets.
@@ -154,8 +159,10 @@ gantt
     One-line setup script and landing               :done, p5e, 2026-12-11, 1d
     Version and update notice (updates phase 1)     :done, u1, 2026-12-12, 1d
     Cloudflare Pages target                         :done, cf, 2026-12-24, 1d
+    Self-update for Helm installs                   :done, u4, 2026-12-24, 1d
     section Next
     Cloudflare Pages against a real project         :cf2, after cf, 1d
+    Helm self-update between published releases     :u4b, 2026-12-25, 2d
     Webhook target options (needs approval)         :p6a, 2026-12-15, 2d
     Shared-target policy decision                   :p6b, 2026-12-15, 1d
     External smoke tests (cosign/k8s/S3/GH App)     :p6c, after p6a, 3d

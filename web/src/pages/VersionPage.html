@@ -1,10 +1,64 @@
 <script :setup>
-  const [{ store, notify }, { fmtTime }] = await $importAll(["../lib/api.js", "../lib/format.js"]);
+  const [{ store, notify, apiGet, updateServer }, { fmtTime }] = await $importAll(["../lib/api.js", "../lib/format.js"]);
 
   const SETUP_UPDATE = "curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update";
 
   $: info = store.version || { current: "", latest: null, update_available: false, check_enabled: true };
   $: isOwner = store.user && store.user.role === "owner";
+
+  // Updating from here: only where the Helm chart enabled it.
+  let selfUpdate = null;
+  let asking = false;
+  // The server is being replaced and does not answer.
+  let restarting = false;
+  let timer = null;
+
+  $: progress = (selfUpdate && selfUpdate.progress) || { phase: "idle" };
+  $: updating = progress.phase === "pending" || progress.phase === "running";
+  $: canUpdate = isOwner && selfUpdate && selfUpdate.enabled && info.update_available;
+
+  // An update seen running on this page.
+  let watched = false;
+
+  const loadUpdate = async () => {
+    clearTimeout(timer);
+    let phase = "";
+    try {
+      const next = await apiGet("/api/admin/update");
+      selfUpdate = next;
+      restarting = false;
+      phase = next.progress ? next.progress.phase : "";
+    } catch (e) {
+      // Expected while an update replaces the server; otherwise this install is
+      // shown as one that cannot update itself.
+      if (!watched) return;
+      restarting = true;
+    }
+    if (restarting || phase === "pending" || phase === "running") {
+      watched = true;
+      timer = setTimeout(() => {
+        if (document.querySelector(".version-page")) loadUpdate();
+      }, 3000);
+    } else if (watched && phase === "succeeded") {
+      // The new version brings its own panel.
+      location.reload();
+    }
+  };
+
+  const startUpdate = async () => {
+    if (asking || updating) return;
+    asking = true;
+    try {
+      await updateServer(info.latest);
+      watched = true;
+    } catch (e) {
+      notify("err", e.name === "NotAllowedError" ? "The passkey confirmation was canceled." : e.message);
+    }
+    asking = false;
+    await loadUpdate();
+  };
+
+  if (store.user && store.user.role === "owner") await loadUpdate();
 
   const copyUpdate = async () => {
     try {
@@ -16,7 +70,7 @@
   };
 </script>
 
-<section class="view-enter" aria-label="Version">
+<section class="view-enter version-page" aria-label="Version">
   <div class="section-intro">
     <p class="lede">
       The DeployMatic release this server runs, and whether a newer one has been published.
@@ -59,7 +113,28 @@
     </p>
   </div>
 
-  <div :if="isOwner" class="card">
+  <div :if="isOwner && selfUpdate && selfUpdate.enabled" class="card" aria-live="polite">
+    <div class="card-head">
+      <h3>{{ updating ? `Updating to v${progress.version}` : (info.update_available ? `Update to v${info.latest}` : "Updates") }}</h3>
+      <span :if="updating" class="badge warn">{{ restarting ? "Restarting" : "In progress" }}</span>
+      <span :elseif="progress.phase === 'failed'" class="badge err">Last update failed</span>
+    </div>
+    <p :if="restarting" class="muted version-note">The server is restarting. This page reconnects on its own.</p>
+    <p :elseif="progress.phase !== 'idle'" class="version-note version-result">{{ progress.message }}</p>
+    <p :if="!updating" class="muted version-note">
+      The new version's signature is verified and your chart values are kept. The panel is
+      down while the server restarts, usually under a minute. If the new version does not start,
+      this one comes back after about five minutes, with the database as it was before the update.
+    </p>
+    <div :if="canUpdate" class="version-actions">
+      <button class="btn sm" type="button" :disabled="asking || updating" @click="startUpdate">
+        {{ asking ? "Confirm with your passkey…" : (updating ? "Updating…" : `Update to v${info.latest}`) }}
+      </button>
+      <a :if="info.release_url" class="btn ghost sm" :href="info.release_url" target="_blank" rel="noopener noreferrer">Release notes</a>
+    </div>
+  </div>
+
+  <div :if="isOwner && !(selfUpdate && selfUpdate.enabled)" class="card">
     <h3>How to update</h3>
     <p class="muted version-note">
       Installed with the setup script or as a release binary: run this on the server. It verifies the
@@ -75,7 +150,7 @@
       Running in a container: pull <code>ghcr.io/jgermade/deploymatic</code> by the digest in the
       release's <code>IMAGE.txt</code> (verify it with <code>cosign verify</code>) and replace the
       container. Do not let DeployMatic deploy its own release: the deploy would stop the process
-      running it.
+      running it. With the Helm chart, <code>selfUpdate.enabled=true</code> adds an update button here.
     </p>
   </div>
 </section>

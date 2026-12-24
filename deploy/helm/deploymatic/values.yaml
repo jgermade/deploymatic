@@ -47,6 +47,24 @@ containerPort: 8080
 # releases/latest redirect). Owners see a notice in the admin panel.
 updateCheck: true
 
+# "Update" button in Admin -> Version. Owners confirm each update with a passkey; a
+# separate updater pod verifies the signature of the new chart and runs `helm upgrade`
+# with your values. If the new version does not start, the old one comes back with the
+# database as it was before the update. Needs `updateCheck` and `persistence.enabled`.
+#
+# The updater's service account can change what this chart creates in this namespace
+# and read and write its Secrets (Helm stores releases in them), so keep DeployMatic in
+# a namespace of its own. The server itself only gets to write the update request. An
+# update that changes the chart's Roles is refused and has to be applied by hand.
+selfUpdate:
+  enabled: false
+  # Chart repository. The signature must always be that of the DeployMatic releases, so
+  # this can only point to a mirror of them.
+  chart: ghcr.io/jgermade/charts/deploymatic
+  # Extra environment variables for the updater, e.g. HTTPS_PROXY.
+  env: []
+  resources: {}
+
 # Extra environment variables, e.g. secrets referenced by `*_env` config keys.
 env: []
 #  - name: DEPLOYMATIC_SMTP_PASSWORD
@@ -89,7 +107,8 @@ serviceAccount:
   name: ""
   annotations: {}
   # Mount the service account token in the pod. Always on when `rbac.namespaces`
-  # is not empty (the kubernetes and helm targets need it in-cluster).
+  # is not empty (the kubernetes and helm targets need it in-cluster) or
+  # `selfUpdate` is enabled.
   automountToken: false
 
 # Lets DeployMatic deploy, with the kubernetes and helm targets, into these namespaces

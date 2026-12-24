@@ -231,11 +231,12 @@ function bufToB64url(buf) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function loginWithPasskey(email) {
+/** Asks for a passkey between a ceremony's `startPath` and `finishPath`. */
+async function passkeyCeremony(startPath, body, finishPath) {
   if (!window.PublicKeyCredential) {
     throw new Error("This browser does not support WebAuthn passkeys.");
   }
-  const start = await apiPost("/auth/passkey/start", { email });
+  const start = await apiPost(startPath, body);
   const pk = start.options.publicKey;
   pk.challenge = b64urlToBuf(pk.challenge);
   if (pk.allowCredentials) {
@@ -263,9 +264,17 @@ export async function loginWithPasskey(email) {
       },
     },
   };
-  await apiPost("/auth/passkey/finish", payload);
+  return apiPost(finishPath, payload);
+}
+
+export async function loginWithPasskey(email) {
+  await passkeyCeremony("/auth/passkey/start", { email }, "/auth/passkey/finish");
   await refreshState();
 }
+
+/** Owner only: updates this server to `version`, confirmed with a passkey. */
+export const updateServer = (version) =>
+  passkeyCeremony("/api/admin/update/start", { version }, "/api/admin/update/finish");
 
 export async function registerPasskey(name) {
   if (!window.PublicKeyCredential) {

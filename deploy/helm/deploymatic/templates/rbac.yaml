@@ -12,7 +12,7 @@ metadata:
   name: {{ include "deploymatic.fullname" $ }}
   namespace: {{ .name }}
   labels:
-    {{- include "deploymatic.labels" $ | nindent 4 }}
+    {{- include "deploymatic.rbacLabels" $ | nindent 4 }}
 rules:
   {{- toYaml (default $.Values.rbac.defaultRules .rules) | nindent 2 }}
 ---
@@ -22,7 +22,7 @@ metadata:
   name: {{ include "deploymatic.fullname" $ }}
   namespace: {{ .name }}
   labels:
-    {{- include "deploymatic.labels" $ | nindent 4 }}
+    {{- include "deploymatic.rbacLabels" $ | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

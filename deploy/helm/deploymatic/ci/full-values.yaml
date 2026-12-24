@@ -44,6 +44,10 @@ rbac:
           resources: ["*"]
           verbs: ["*"]
 updateCheck: false
+selfUpdate:
+  enabled: true
+  resources:
+    limits: {memory: 256Mi}
 envFrom:
   - secretRef:
       name: deploymatic-secrets

@@ -53,8 +53,19 @@ the admin panel, without giving the web process the right to replace its own bin
 - The result is written to a status file the panel shows after the restart.
 - `setup.sh --service` installs both units; installs without them keep the phase 1
   notice.
-- Containers: notice only, optionally a button that triggers an external pipeline
+- Docker: notice only, optionally a button that triggers an external pipeline
   (e.g. a GitHub `workflow_dispatch`) instead of updating in place.
+
+## Phase 4: update button for Helm installs (done, 2026-12-24)
+
+- Off by default (`selfUpdate.enabled`). The web process may only patch one ConfigMap; an
+  updater Deployment with its own service account starts a Job that verifies the signed
+  chart and runs `helm upgrade`.
+- Owner role, passkey confirmation, audit entry, refused while a deploy runs.
+- The database is backed up first and restored by the previous version when a rolled back
+  update had migrated it.
+- Releases that change the chart's Roles stay manual: the updater cannot escalate.
+- Open: an update between two published releases (the first two that carry this).
 
 ## Schedule
 
@@ -73,9 +84,14 @@ gantt
     Update request API (owner, passkey, audit)    :u3, after u2d, 2d
     deployer-update.path/.service with rollback   :u3b, after u3, 2d
     Status in the panel, setup.sh --service       :u3c, after u3b, 1d
+    section Phase 4
+    Helm self-update (chart, updater, panel)      :done, u4, 2026-12-24, 1d
+    Update between two published releases         :u4b, 2026-12-25, 2d
 ```
 
 ## Risks
+
+- The Helm updater can write Secrets in its namespace: keep DeployMatic in its own.
 
 - GitHub changes the `releases/latest` redirect: the check fails quietly and retries; the
   panel shows "Not checked yet" and the last successful check.
