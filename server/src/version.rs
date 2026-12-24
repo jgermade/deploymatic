@@ -123,9 +123,14 @@ pub struct UpdateStatus {
 }
 
 impl UpdateStatus {
+    /// The latest release, when it is newer than this binary.
+    pub fn available(&self) -> Option<Version> {
+        self.latest.filter(|latest| *latest > Version::current())
+    }
+
     pub fn info(&self) -> VersionInfo {
         let current = Version::current();
-        let update_available = self.latest.is_some_and(|latest| latest > current);
+        let update_available = self.available().is_some();
         VersionInfo {
             current: current.to_string(),
             latest: self.latest.map(|v| v.to_string()),

@@ -581,6 +581,40 @@ impl Store {
         )?)
     }
 
+    /// Deploys that have not finished.
+    pub fn active_deploys(&self) -> Result<i64, StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM deploys \
+             WHERE status NOT IN ('succeeded', 'failed', 'canceled')",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Writes a consistent copy of the database to `path`, which must be missing or
+    /// empty.
+    pub fn backup_into(&self, path: &Path) -> Result<(), StoreError> {
+        let path = path.to_string_lossy();
+        self.conn().execute("VACUUM INTO ?1", params![path])?;
+        Ok(())
+    }
+
+    /// Marks as used the single-use tokens another database has recorded.
+    pub fn adopt_used_tokens(&self, other: &Path) -> Result<usize, StoreError> {
+        let conn = self.conn();
+        conn.execute(
+            "ATTACH DATABASE ?1 AS other",
+            params![other.to_string_lossy()],
+        )?;
+        let copied = conn.execute(
+            "INSERT OR IGNORE INTO used_tokens (issuer, jti, expires_at) \
+             SELECT issuer, jti, expires_at FROM other.used_tokens",
+            [],
+        );
+        conn.execute("DETACH DATABASE other", [])?;
+        Ok(copied?)
+    }
+
     /// Atomically transitions a deploy from `queued` to `next`.
     /// Returns `false` if the deploy is no longer queued (e.g. canceled while waiting).
     pub fn claim_queued(&self, id: i64, next: Status) -> Result<bool, StoreError> {

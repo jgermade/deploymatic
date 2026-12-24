@@ -29,7 +29,7 @@ pub const ENV_ALLOWLIST: &[&str] = &[
     "no_proxy",
 ];
 
-/// Only this much of a program's stdout/stderr is kept (the tail).
+/// Only this much of a program's stdout/stderr is kept (the tail) by default.
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone)]
@@ -39,6 +39,8 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
     pub timeout: Duration,
+    /// How much of each output stream is kept (its tail).
+    pub output_limit: usize,
 }
 
 impl Spec {
@@ -49,7 +51,14 @@ impl Spec {
             env: Vec::new(),
             cwd: None,
             timeout,
+            output_limit: MAX_OUTPUT_BYTES,
         }
+    }
+
+    /// Keeps up to `bytes` of output, for a program whose output is parsed.
+    pub fn output_limit(mut self, bytes: usize) -> Self {
+        self.output_limit = bytes;
+        self
     }
 
     pub fn args<I, S>(mut self, args: I) -> Self
@@ -78,8 +87,8 @@ pub struct Output {
     pub stdout: String,
 }
 
-fn tail(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(MAX_OUTPUT_BYTES);
+fn tail(bytes: &[u8], limit: usize) -> String {
+    let start = bytes.len().saturating_sub(limit);
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
@@ -115,8 +124,8 @@ pub async fn run(spec: Spec) -> Result<Output, String> {
         .map_err(|_| format!("{name} timed out after {:?}", spec.timeout))?
         .map_err(|e| format!("{name}: {e}"))?;
 
-    let stdout = tail(&output.stdout);
-    let stderr = tail(&output.stderr);
+    let stdout = tail(&output.stdout, spec.output_limit);
+    let stderr = tail(&output.stderr, spec.output_limit);
     if !stderr.is_empty() {
         tracing::info!(program = %name, %stderr, "program stderr");
     }

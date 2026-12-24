@@ -32,4 +32,9 @@ Leave `kubeconfig` unset in kubernetes and helm targets to use its service accou
 {{- end }}
 
 Do not let DeployMatic deploy its own release: the deploy would stop the pod running it.
-Update it with `helm upgrade` from outside (CI or by hand).
+{{- if .Values.selfUpdate.enabled }}
+Owners can update it in Admin -> Version.
+{{- else }}
+Update it with `helm upgrade` from outside (CI or by hand), or set
+selfUpdate.enabled=true to do it from Admin -> Version.
+{{- end }}

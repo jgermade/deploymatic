@@ -11,6 +11,7 @@ mod config_api;
 mod passkey_info;
 mod spa;
 mod ui;
+mod update_api;
 
 pub(crate) use config_api::{
     github_release_api_auth, lookup_custom_webhook_secret, ui_channels_from_setting,
@@ -41,9 +42,9 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey, Passkey,
-    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
-    RequestChallengeResponse, Webauthn, WebauthnBuilder,
+    AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey,
+    Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
+    RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
 
 use crate::admin::ui::{EnvironmentSummary, SetupView};
@@ -100,6 +101,12 @@ enum PendingCeremony {
     },
     Authenticate {
         email: String,
+        state: PasskeyAuthentication,
+    },
+    /// A signed-in owner confirms an update to `version`.
+    ConfirmUpdate {
+        email: String,
+        version: crate::version::Version,
         state: PasskeyAuthentication,
     },
     /// Passkey sign-in without an email: the credential names the user.
@@ -206,7 +213,8 @@ pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/users/delete", post(users_delete::<B>))
         .route("/settings/smtp", post(settings_smtp_post::<B>))
         .merge(api::router::<B>())
-        .merge(config_api::router::<B>());
+        .merge(config_api::router::<B>())
+        .merge(update_api::router::<B>());
 
     if spa::HAS_SPA {
         // SPA pages use canonical trailing-slash URLs (`/targets/`, `/deploys/7/`),
@@ -1188,6 +1196,70 @@ async fn logout<B: Backends>(
 
 // --- Handlers: WebAuthn passkey login --------------------------------------
 
+/// The account's usable passkeys.
+async fn stored_passkeys<B: Backends>(app: &App<B>, email: &str) -> Result<Vec<Passkey>, Response> {
+    let email_lookup = email.to_owned();
+    let stored = match app
+        .with_store(move |s| s.list_admin_passkeys(&email_lookup))
+        .await
+    {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot list passkeys");
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error",
+            ));
+        }
+    };
+    // A corrupt row must not lock the account out of its other passkeys:
+    // skip it, log it, and let the owner delete it from the Admins page.
+    Ok(stored
+        .iter()
+        .filter_map(
+            |row| match serde_json::from_str::<Passkey>(&row.passkey_json) {
+                Ok(passkey) => Some(passkey),
+                Err(e) => {
+                    tracing::warn!(passkey_id = row.id, error = %e, "skipping corrupt stored passkey");
+                    None
+                }
+            },
+        )
+        .collect())
+}
+
+/// Saves the credential's new counter and when and where it was used.
+async fn record_passkey_use<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+    email: &str,
+    auth_result: &AuthenticationResult,
+) {
+    let cred_id = URL_SAFE_NO_PAD.encode(auth_result.cred_id().as_slice());
+    if let Ok(Some(record)) = app
+        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_id))
+        .await
+        && record.email == email
+        && let Ok(mut passkey) = serde_json::from_str::<Passkey>(&record.passkey_json)
+    {
+        passkey.update_credential(auth_result);
+        if let Ok(updated_json) = serde_json::to_string(&passkey) {
+            let pk_id = record.id;
+            let device = request_device(headers);
+            let _ = app
+                .with_store(move |s| {
+                    s.update_admin_passkey_auth(
+                        pk_id,
+                        &updated_json,
+                        db_time(now()),
+                        device.as_deref(),
+                    )
+                })
+                .await;
+        }
+    }
+}
+
 async fn passkey_login_start<B: Backends>(
     State(app): State<Arc<App<B>>>,
     Json(req): Json<PasskeyStartRequest>,
@@ -1236,31 +1308,10 @@ async fn passkey_login_start<B: Backends>(
         return json_error(StatusCode::UNAUTHORIZED, "passkey sign-in unavailable");
     };
 
-    let email_lookup = canonical_email.clone();
-    let stored = match app
-        .with_store(move |s| s.list_admin_passkeys(&email_lookup))
-        .await
-    {
+    let passkeys = match stored_passkeys(&app, &canonical_email).await {
         Ok(list) => list,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot list passkeys");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
+        Err(resp) => return resp,
     };
-    // A corrupt row must not lock the account out of its other passkeys:
-    // skip it, log it, and let the owner delete it from the Admins page.
-    let passkeys: Vec<Passkey> = stored
-        .iter()
-        .filter_map(
-            |row| match serde_json::from_str::<Passkey>(&row.passkey_json) {
-                Ok(passkey) => Some(passkey),
-                Err(e) => {
-                    tracing::warn!(passkey_id = row.id, error = %e, "skipping corrupt stored passkey");
-                    None
-                }
-            },
-        )
-        .collect();
     if passkeys.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -1334,29 +1385,7 @@ async fn passkey_login_finish<B: Backends>(
         _ => return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid"),
     };
 
-    let cred_id = URL_SAFE_NO_PAD.encode(auth_result.cred_id().as_slice());
-    if let Ok(Some(record)) = app
-        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_id))
-        .await
-        && record.email == canonical_email
-        && let Ok(mut passkey) = serde_json::from_str::<Passkey>(&record.passkey_json)
-    {
-        passkey.update_credential(&auth_result);
-        if let Ok(updated_json) = serde_json::to_string(&passkey) {
-            let pk_id = record.id;
-            let device = request_device(&headers);
-            let _ = app
-                .with_store(move |s| {
-                    s.update_admin_passkey_auth(
-                        pk_id,
-                        &updated_json,
-                        db_time(now_secs),
-                        device.as_deref(),
-                    )
-                })
-                .await;
-        }
-    }
+    record_passkey_use(&app, &headers, &canonical_email, &auth_result).await;
 
     let cookie = match create_session_and_cookie(&app, &canonical_email).await {
         Ok(c) => c,
