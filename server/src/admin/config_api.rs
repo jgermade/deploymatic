@@ -558,6 +558,7 @@ const VALID_TARGET_KINDS: &[&str] = &[
     "ssh",
     "compose",
     "s3",
+    "cloudflare_pages",
     "kubernetes",
     "helm",
     "webhook",
@@ -609,6 +610,33 @@ async fn targets_list<B: Backends>(State(app): State<Arc<App<B>>>, headers: Head
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
         }
     }
+}
+
+/// Checks a `cloudflare_pages` target's config as the YAML validation would, with the
+/// API token always a stored secret.
+fn check_cloudflare_pages(config: &serde_json::Value) -> Result<(), &'static str> {
+    let text = |key: &str| config.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    if !deploymatic_config::is_valid_cloudflare_account_id(text("account_id")) {
+        return Err("Account ID must be 32 lowercase hexadecimal characters.");
+    }
+    if !deploymatic_config::is_valid_cloudflare_project(text("project")) {
+        return Err("Project must be a Pages project name.");
+    }
+    match config.get("branch") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(branch) => {
+            if !branch
+                .as_str()
+                .is_some_and(deploymatic_config::is_valid_cloudflare_branch)
+            {
+                return Err("Branch must be a branch name.");
+            }
+        }
+    }
+    if config.get("api_token_env").is_some() || text("secret_ref").trim().is_empty() {
+        return Err("Choose the stored secret that holds the Cloudflare API token.");
+    }
+    Ok(())
 }
 
 async fn targets_upsert<B: Backends>(
@@ -671,11 +699,16 @@ async fn targets_upsert<B: Backends>(
         }
     }
     let secret_ref = body.config.get("secret_ref").and_then(|v| v.as_str());
-    if secret_ref.is_some() && kind != "webhook" {
+    if secret_ref.is_some() && !matches!(kind.as_str(), "webhook" | "cloudflare_pages") {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "secret_ref is only valid for webhook targets.",
+            "secret_ref is only valid for webhook and cloudflare_pages targets.",
         );
+    }
+    if kind == "cloudflare_pages"
+        && let Err(message) = check_cloudflare_pages(&body.config)
+    {
+        return json_error(StatusCode::BAD_REQUEST, message);
     }
     if let Err(resp) = require_secrets(&app, secret_ref.into_iter().map(str::to_owned)).await {
         return resp;

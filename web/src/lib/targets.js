@@ -5,6 +5,7 @@ export const TARGET_TYPES = {
   ssh: { name: "SSH", desc: "Runs a pinned command on a host over SSH" },
   compose: { name: "Docker Compose", desc: "Pulls and restarts a Compose project by digest" },
   s3: { name: "AWS S3 + CloudFront", desc: "Syncs a static site and invalidates the CDN" },
+  cloudflare_pages: { name: "Cloudflare Pages", desc: "Publishes a static site with a direct upload" },
   kubernetes: { name: "Kubernetes", desc: "Sets the workload image with kubectl" },
   helm: { name: "Helm", desc: "Atomic, digest-pinned chart upgrade" },
   webhook: { name: "Webhook", desc: "Sends a signed JSON POST to a URL" },
@@ -40,6 +41,10 @@ export const newTargetForm = (kind = "ssh") => ({
   s3CacheControl: "",
   s3NoCache: "*.html, *.htm",
   s3Acl: "",
+  cfAccount: "",
+  cfProject: "",
+  cfBranch: "",
+  cfSecret: "",
   k8sNamespace: "prod",
   k8sWorkload: "deployment/app",
   k8sContainer: "app",
@@ -81,6 +86,11 @@ export const formFromTarget = (t) => {
     f.s3CacheControl = c.cache_control || "";
     f.s3NoCache = Array.isArray(c.no_cache) ? c.no_cache.join(", ") : "*.html, *.htm";
     f.s3Acl = c.acl || "";
+  } else if (t.kind === "cloudflare_pages") {
+    f.cfAccount = c.account_id || "";
+    f.cfProject = c.project || "";
+    f.cfBranch = c.branch || "";
+    f.cfSecret = c.secret_ref || "";
   } else if (t.kind === "kubernetes") {
     f.k8sNamespace = c.namespace || "";
     f.k8sWorkload = c.workload || "";
@@ -121,6 +131,13 @@ export const buildConfig = (f) => {
         cache_control: f.s3CacheControl.trim() || null,
         no_cache: list(f.s3NoCache),
         acl: f.s3Acl || null,
+      };
+    case "cloudflare_pages":
+      return {
+        account_id: f.cfAccount.trim().toLowerCase(),
+        project: f.cfProject.trim(),
+        branch: f.cfBranch.trim() || null,
+        secret_ref: f.cfSecret,
       };
     case "kubernetes":
       return {
@@ -172,6 +189,7 @@ export const autoTargetName = (f, targets = []) => {
     ssh: f.sshHost,
     compose: lastSegment(f.composeDir),
     s3: f.s3Bucket,
+    cloudflare_pages: f.cfProject,
     kubernetes: `${f.k8sNamespace}-${lastSegment(f.k8sWorkload)}`,
     helm: `${f.helmNamespace}-${f.helmRelease}`,
     webhook: (() => {
@@ -183,7 +201,8 @@ export const autoTargetName = (f, targets = []) => {
     })(),
     script: lastSegment(f.scriptCommand.split(",")[0]),
   }[f.kind];
-  const base = [f.kind === "kubernetes" ? "k8s" : f.kind, slugPart(main)]
+  const prefix = { kubernetes: "k8s", cloudflare_pages: "pages" }[f.kind] || f.kind;
+  const base = [prefix, slugPart(main)]
     .filter(Boolean)
     .join("-")
     .slice(0, 44)
@@ -200,6 +219,7 @@ export const summarizeTarget = (t) => {
   if (t.kind === "ssh") return `${c.user || "deploy"}@${c.host || "?"}:${c.port || 22}`;
   if (t.kind === "compose") return c.project_dir || "—";
   if (t.kind === "s3") return `s3://${c.bucket || "?"}/${c.prefix || ""}`;
+  if (t.kind === "cloudflare_pages") return `${c.project || "?"} (${c.branch || "production"})`;
   if (t.kind === "kubernetes") return `${c.namespace || "default"} / ${c.workload || "?"}`;
   if (t.kind === "helm") return `${c.namespace || "default"} / ${c.release || "?"}`;
   if (t.kind === "webhook") return c.url || "—";

@@ -320,13 +320,12 @@ pub struct Bucket<'a> {
     pub acl: Option<deploymatic_config::S3Acl>,
 }
 
-/// Publishes the artifact's files to the bucket (see the module docs for the order).
-pub async fn sync<A: ArtifactSource, S: ObjectStore>(
+/// The files to deliver: the artifact's own, or the ones of its Fetch source, after
+/// the Transform steps.
+pub(crate) async fn prepare_files<A: ArtifactSource>(
     source: &A,
-    store: &S,
-    bucket: Bucket<'_>,
     job: &Job,
-) -> Result<SyncReport, String> {
+) -> Result<Vec<ArtifactFile>, String> {
     let raw_files = match job.fetch.as_ref() {
         Some(fetch_src) => {
             crate::fetch::fetch_archive(fetch_src, &job.trigger, &job.version)
@@ -335,18 +334,27 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
         }
         None => source.files(&job.image, &job.digest).await?,
     };
-    let mut files = if job.transforms.is_empty() {
-        raw_files
-    } else {
-        let transforms = job.transforms.clone();
-        let trigger = job.trigger.clone();
-        let version = job.version.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::transform::apply_with_context(raw_files, &transforms, &trigger, &version)
-        })
-        .await
-        .map_err(|e| format!("transform task failed: {e}"))??
-    };
+    if job.transforms.is_empty() {
+        return Ok(raw_files);
+    }
+    let transforms = job.transforms.clone();
+    let trigger = job.trigger.clone();
+    let version = job.version.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::transform::apply_with_context(raw_files, &transforms, &trigger, &version)
+    })
+    .await
+    .map_err(|e| format!("transform task failed: {e}"))?
+}
+
+/// Publishes the artifact's files to the bucket (see the module docs for the order).
+pub async fn sync<A: ArtifactSource, S: ObjectStore>(
+    source: &A,
+    store: &S,
+    bucket: Bucket<'_>,
+    job: &Job,
+) -> Result<SyncReport, String> {
+    let mut files = prepare_files(source, job).await?;
     validate_files(&files)?;
     // Assets first, pages last; stable order otherwise.
     files.sort_by(|a, b| (is_html(&a.path), &a.path).cmp(&(is_html(&b.path), &b.path)));

@@ -75,6 +75,32 @@ fn is_valid_file_glob(glob: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
+static CLOUDFLARE_ACCOUNT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A[0-9a-f]{32}\z").expect("static regex is valid"));
+
+static CLOUDFLARE_PROJECT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?\z").expect("static regex is valid")
+});
+
+static CLOUDFLARE_BRANCH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\z").expect("static regex is valid")
+});
+
+/// A Cloudflare account ID.
+pub fn is_valid_cloudflare_account_id(value: &str) -> bool {
+    CLOUDFLARE_ACCOUNT_RE.is_match(value)
+}
+
+/// A Cloudflare Pages project name (it is also the `<name>.pages.dev` label).
+pub fn is_valid_cloudflare_project(value: &str) -> bool {
+    CLOUDFLARE_PROJECT_RE.is_match(value)
+}
+
+/// A branch name for a Cloudflare Pages deployment.
+pub fn is_valid_cloudflare_branch(value: &str) -> bool {
+    CLOUDFLARE_BRANCH_RE.is_match(value) && !value.contains("..")
+}
+
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z")
         .expect("static regex is valid")
@@ -743,6 +769,51 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
                     format!("{path}.secret_env"),
                     "must be a valid environment variable name",
                 );
+            }
+            if let Some(secs) = timeout_secs
+                && (*secs == 0 || *secs > 3600)
+            {
+                errors.push(
+                    format!("{path}.timeout_secs"),
+                    "must be between 1 and 3600 seconds",
+                );
+            }
+        }
+        Target::CloudflarePages {
+            account_id,
+            project,
+            branch,
+            api_token_env,
+            api_token: _,
+            timeout_secs,
+        } => {
+            if !is_valid_cloudflare_account_id(account_id) {
+                errors.push(
+                    format!("{path}.account_id"),
+                    "must be 32 lowercase hexadecimal characters",
+                );
+            }
+            if !is_valid_cloudflare_project(project) {
+                errors.push(
+                    format!("{path}.project"),
+                    "must be a Pages project name (1-58 lowercase letters, digits and inner hyphens)",
+                );
+            }
+            if let Some(branch) = branch
+                && !is_valid_cloudflare_branch(branch)
+            {
+                errors.push(format!("{path}.branch"), "must be a branch name");
+            }
+            match api_token_env {
+                None => errors.push(
+                    format!("{path}.api_token_env"),
+                    "is required: the environment variable holding the Cloudflare API token",
+                ),
+                Some(var) if !ENV_VAR_RE.is_match(var) => errors.push(
+                    format!("{path}.api_token_env"),
+                    "must be a valid environment variable name",
+                ),
+                Some(_) => {}
             }
             if let Some(secs) = timeout_secs
                 && (*secs == 0 || *secs > 3600)

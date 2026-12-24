@@ -428,9 +428,9 @@ fn convert_managed_target(
     let mut val: Value = serde_json::from_str(&rec.config_json).ok()?;
     let obj = val.as_object_mut()?;
     obj.insert("type".to_owned(), Value::String(rec.kind.clone()));
-    // A stored signing secret is not part of the YAML schema: taken out here
+    // A stored secret (webhook signing, Cloudflare API token) is not part of the YAML schema: taken out here
     // and set on the parsed target below.
-    let signing_secret = obj
+    let stored_secret = obj
         .remove("secret_ref")
         .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
         .filter(|s| !s.is_empty());
@@ -455,9 +455,12 @@ fn convert_managed_target(
                 Target::Webhook {
                     signing_secret: slot,
                     ..
+                }
+                | Target::CloudflarePages {
+                    api_token: slot, ..
                 },
                 Some(name),
-            ) = (&mut target, signing_secret)
+            ) = (&mut target, stored_secret)
             {
                 *slot = Some(secret_ref(&name, secrets));
             }
@@ -1155,6 +1158,32 @@ projects:
                 signing_secret: None,
                 ..
             }) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let pages = convert_managed_target(
+            &ManagedTargetRecord {
+                name: "site".into(),
+                kind: "cloudflare_pages".into(),
+                config_json: json!({
+                    "account_id": "0123456789abcdef0123456789abcdef",
+                    "project": "my-site",
+                    "branch": null,
+                    "secret_ref": "cf",
+                })
+                .to_string(),
+                ssh_key_name: None,
+                updated_at: 0,
+                updated_by: "t".into(),
+            },
+            &HashMap::from([("cf".to_owned(), "cf-token".to_owned())]),
+        );
+        match pages {
+            Some(Target::CloudflarePages {
+                api_token: Some(token),
+                branch: None,
+                ..
+            }) => assert_eq!(token.resolve(), Ok("cf-token")),
             other => panic!("unexpected {other:?}"),
         }
     }

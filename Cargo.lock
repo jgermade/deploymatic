@@ -1224,6 +1224,7 @@ dependencies = [
  "aws-sdk-cloudfront",
  "aws-sdk-s3",
  "axum",
+ "base64 0.22.1",
  "deploymatic-artifact",
  "deploymatic-config",
  "flate2",
