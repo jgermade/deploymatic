@@ -10,7 +10,7 @@ use deploymatic_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -116,6 +116,23 @@ CREATE TABLE managed_secrets (
     updated_at  INTEGER NOT NULL,
     updated_by  TEXT    NOT NULL
 );
+";
+
+/// The `cloudflare_pages` target kind. SQLite cannot alter a CHECK, so the table is
+/// rebuilt; nothing references it.
+const SCHEMA_V7: &str = "
+CREATE TABLE managed_targets_v7 (
+    name         TEXT    PRIMARY KEY,
+    kind         TEXT    NOT NULL CHECK (kind IN ('ssh', 'compose', 's3', 'cloudflare_pages', 'kubernetes', 'helm', 'webhook', 'script')),
+    config_json  TEXT    NOT NULL,
+    ssh_key_name TEXT    REFERENCES ssh_keys(name) ON DELETE SET NULL,
+    updated_at   INTEGER NOT NULL,
+    updated_by   TEXT    NOT NULL
+);
+INSERT INTO managed_targets_v7 (name, kind, config_json, ssh_key_name, updated_at, updated_by)
+    SELECT name, kind, config_json, ssh_key_name, updated_at, updated_by FROM managed_targets;
+DROP TABLE managed_targets;
+ALTER TABLE managed_targets_v7 RENAME TO managed_targets;
 ";
 
 const SCHEMA_V4: &str = "
@@ -448,35 +465,40 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             4 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             5 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V6} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            6 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}

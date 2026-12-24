@@ -538,6 +538,29 @@ pub enum Target {
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
+    /// Publish a verified artifact's files to a Cloudflare Pages project (direct upload).
+    CloudflarePages {
+        /// Cloudflare account ID (32 hexadecimal characters).
+        account_id: String,
+        /// Pages project name; it must exist.
+        project: String,
+        /// Branch the deployment belongs to: any other than the project's production
+        /// branch makes a preview. Unset: production.
+        #[serde(default)]
+        branch: Option<String>,
+        /// Environment variable holding an API token with the "Cloudflare Pages: Edit"
+        /// permission. Required in YAML.
+        #[serde(default)]
+        api_token_env: Option<String>,
+        /// API token stored in the admin UI (Keys → Secrets), resolved by the server
+        /// for UI-managed targets. Never read from YAML; when set it takes the place
+        /// of `api_token_env`.
+        #[serde(skip)]
+        api_token: Option<SecretRef>,
+        /// Optional time limit in seconds (defaults to 600, max 3600).
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
     /// Update a Kubernetes workload container image by digest and wait for rollout.
     Kubernetes {
         /// Target Kubernetes namespace (RFC 1123 DNS label).

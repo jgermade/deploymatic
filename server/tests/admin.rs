@@ -4098,6 +4098,38 @@ async fn managed_secrets_are_write_only_and_guarded_while_in_use() {
     .await
     .expect("target");
     assert_eq!(r.status(), StatusCode::OK);
+    // A Pages target needs a stored token and well-formed identifiers.
+    let account = "0123456789abcdef0123456789abcdef";
+    for (config, expected) in [
+        (
+            json!({ "account_id": account, "project": "my-site" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "account_id": account, "project": "my-site", "secret_ref": "nope" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "account_id": account, "project": "../x", "secret_ref": "artifact-token" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "account_id": account, "project": "my-site", "branch": null, "secret_ref": "artifact-token" }),
+            StatusCode::OK,
+        ),
+    ] {
+        let r = post(
+            "/api/admin/targets",
+            json!({ "name": "pages", "kind": "cloudflare_pages", "config": config }),
+        )
+        .await
+        .expect("pages target");
+        assert_eq!(r.status(), expected, "{config}");
+    }
+    let r = post("/api/admin/targets/pages/delete", json!({}))
+        .await
+        .expect("delete pages target");
+    assert_eq!(r.status(), StatusCode::OK);
     let deploy = |secret: &str| {
         json!({
             "name": "site",

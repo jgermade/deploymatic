@@ -1,6 +1,6 @@
 [package]
 name = "deploymatic-targets"
-description = "Deploy targets for deploymatic: compose, ssh, s3 and script"
+description = "Deploy targets for deploymatic: compose, ssh, s3, Cloudflare Pages, Kubernetes, Helm, webhook and script"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 aws-config.workspace = true
 aws-sdk-cloudfront.workspace = true
 aws-sdk-s3.workspace = true
+base64.workspace = true
 deploymatic-artifact.workspace = true
 deploymatic-config.workspace = true
 flate2.workspace = true

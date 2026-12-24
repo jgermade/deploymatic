@@ -117,6 +117,17 @@ projects:
 
 # Additional supported target types (uncomment and attach under an environment):
 #
+# Cloudflare Pages target (direct upload of the artifact's files; the project must exist):
+#   target:
+#     type: cloudflare_pages
+#     account_id: 0123456789abcdef0123456789abcdef
+#     project: my-site
+#     # Optional: a branch other than the production one makes a preview.
+#     branch: staging
+#     # API token with the "Cloudflare Pages: Edit" permission.
+#     api_token_env: DEPLOYMATIC_CLOUDFLARE_API_TOKEN
+#     timeout_secs: 600
+#
 # Outbound webhook target (POSTs digest-pinned JSON payload, optionally HMAC-SHA256 signed):
 #   target:
 #     type: webhook

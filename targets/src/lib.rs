@@ -5,6 +5,7 @@
 //! the target's own configuration. Targets only run external programs through
 //! [`process`], with an argument list and a scrubbed environment, never a shell.
 
+pub mod cloudflare_pages;
 mod compose;
 pub mod fetch;
 mod helm;
@@ -220,6 +221,7 @@ pub struct Timeouts {
     pub ssh: Duration,
     pub script: Duration,
     pub webhook: Duration,
+    pub cloudflare_pages: Duration,
     pub kubernetes: Duration,
     pub helm: Duration,
 }
@@ -231,6 +233,7 @@ impl Default for Timeouts {
             ssh: Duration::from_secs(30 * 60),
             script: Duration::from_secs(30 * 60),
             webhook: Duration::from_secs(60),
+            cloudflare_pages: Duration::from_secs(10 * 60),
             kubernetes: Duration::from_secs(5 * 60),
             helm: Duration::from_secs(5 * 60),
         }
@@ -241,7 +244,7 @@ impl Default for Timeouts {
 pub struct Runner<A = Unavailable, S = Unavailable> {
     pub tools: Tools,
     pub timeouts: Timeouts,
-    /// Source of artifact files for the `s3` target.
+    /// Source of artifact files for the `s3` and `cloudflare_pages` targets.
     pub artifacts: A,
     /// S3/CloudFront access for the `s3` target.
     pub objects: S,
@@ -331,6 +334,48 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     },
                 };
                 webhook::run(url, secret, job, timeout).await
+            }
+            Target::CloudflarePages {
+                account_id,
+                project,
+                branch,
+                api_token_env,
+                api_token,
+                timeout_secs,
+            } => {
+                let timeout = timeout_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(self.timeouts.cloudflare_pages);
+                let token = match (api_token, api_token_env) {
+                    (Some(stored), _) => stored
+                        .resolve()
+                        .map_err(|e| format!("cloudflare_pages target {e}"))?
+                        .to_owned(),
+                    (None, Some(var)) => std::env::var(var)
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| {
+                            format!("cloudflare_pages target env var {var:?} is not set")
+                        })?,
+                    (None, None) => return Err("cloudflare_pages target has no API token".into()),
+                };
+                let destination = cloudflare_pages::Project {
+                    account_id,
+                    project,
+                    branch: branch.as_deref(),
+                    api_token: &token,
+                };
+                let files = s3::prepare_files(&self.artifacts, job).await?;
+                cloudflare_pages::deploy(
+                    cloudflare_pages::API_BASE,
+                    destination,
+                    &files,
+                    job,
+                    timeout,
+                    cloudflare_pages::Pace::default(),
+                )
+                .await
+                .map(|_| ())
             }
             Target::Kubernetes {
                 namespace,

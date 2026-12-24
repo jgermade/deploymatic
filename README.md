@@ -68,7 +68,14 @@ and `/bin`, not `PATH`.
   `cosign sign`. Files are uploaded under `prefix`, objects under `prefix` that are
   not in the artifact are deleted, and CloudFront is invalidated if configured.
   AWS credentials come from the host (instance role, environment or profile).
-
+- **cloudflare_pages** — publishes the same kind of files as `s3` to an existing
+  Cloudflare Pages project with a direct upload (no Wrangler or Node), then waits until
+  the deployment is live. Only files Cloudflare does not have are uploaded. Without
+  `branch` it goes to production; any branch other than the project's production one
+  makes a preview. `_headers` and `_redirects` are applied; Pages Functions
+  (`_worker.js`, `functions/`) are refused. It needs an API token with the
+  "Cloudflare Pages: Edit" permission: `api_token_env` in YAML, or a secret stored in
+  Keys → Secrets in the admin panel.
 - **webhook** — sends a JSON `POST` carrying `image@digest` and `digest` to an
   `https://` URL, optionally signed with HMAC-SHA256 (`X-Deploymatic-Signature`)
   via `secret_env`, with redirects disabled.

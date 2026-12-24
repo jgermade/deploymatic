@@ -79,6 +79,32 @@
     </div>
   </div>
 
+  <div :elseif="form.kind === 'cloudflare_pages'" class="form-row">
+    <div>
+      <label for="cf-acc">Account ID</label>
+      <input id="cf-acc" type="text" class="mono" required autocomplete="off" spellcheck="false" pattern="\s*[0-9a-fA-F]{32}\s*" title="32 hexadecimal characters" :value="form.cfAccount" @input="form.cfAccount = $event.target.value" />
+    </div>
+    <div>
+      <label for="cf-prj">Pages project</label>
+      <input id="cf-prj" type="text" required placeholder="my-site" :value="form.cfProject" @input="form.cfProject = $event.target.value" />
+      <p class="field-hint">The project must already exist in Cloudflare.</p>
+    </div>
+    <div>
+      <label for="cf-br">Branch (optional)</label>
+      <input id="cf-br" type="text" placeholder="production" :value="form.cfBranch" @input="form.cfBranch = $event.target.value" />
+      <p class="field-hint">Empty publishes to production. Any branch other than the production one makes a preview.</p>
+    </div>
+    <div>
+      <label for="cf-secret">API token</label>
+      <select id="cf-secret" class="cselect" required :value="form.cfSecret" @change="form.cfSecret = $event.target.value">
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="">Choose a secret</option>
+        <option :each="s in (secrets || [])" :value="s.name">{{ s.name }}</option>
+      </select>
+      <p class="field-hint">A token with the “Cloudflare Pages: Edit” permission. Secrets are added in Keys.</p>
+    </div>
+  </div>
+
   <div :elseif="form.kind === 'kubernetes'" class="form-row">
     <div>
       <label for="k8s-ns">Namespace</label>

@@ -345,6 +345,48 @@ fn s3_target_validation() {
 }
 
 #[test]
+fn cloudflare_pages_target_validation() {
+    let target = |fields: &str| {
+        with(
+            "          type: script\n          command: [/usr/local/bin/deploy, app]",
+            &format!("          type: cloudflare_pages\n{fields}"),
+        )
+    };
+    let account = "0123456789abcdef0123456789abcdef";
+    let valid = format!(
+        "          account_id: {account}\n          project: my-site\n          api_token_env: CF_TOKEN\n"
+    );
+    Config::from_yaml(&target(&valid)).expect("valid target");
+    Config::from_yaml(&target(&format!(
+        "{valid}          branch: feature/new-home\n          timeout_secs: 300\n"
+    )))
+    .expect("valid target with a branch");
+
+    let path = |field: &str| format!("projects.app.environments.prod.target.{field}");
+    // These end up in API URLs and request headers.
+    assert_eq!(
+        invalid_paths(&target(
+            "          account_id: ../../user\n          project: a/b\n          branch: ../main\n          api_token_env: 1BAD\n          timeout_secs: 0\n"
+        )),
+        [
+            path("account_id"),
+            path("project"),
+            path("branch"),
+            path("api_token_env"),
+            path("timeout_secs"),
+        ]
+    );
+    // The token always comes from somewhere, and never from the file itself.
+    assert_eq!(
+        invalid_paths(&target(&format!(
+            "          account_id: {account}\n          project: my-site\n"
+        ))),
+        [path("api_token_env")]
+    );
+    assert_parse_error(&target(&format!("{valid}          api_token: abc\n")));
+}
+
+#[test]
 fn all_errors_are_reported_together() {
     let yaml = with(
         "cosign_binary: /usr/local/bin/cosign",

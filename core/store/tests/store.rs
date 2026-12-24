@@ -789,3 +789,51 @@ fn delete_admin_setting_reports_whether_it_existed() {
     assert!(store.delete_admin_setting("k").expect("delete"));
     assert!(store.get_admin_setting("k").expect("get").is_none());
 }
+
+/// v6 databases accept the `cloudflare_pages` kind and keep their targets.
+#[test]
+fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
+    let dir = std::env::temp_dir().join(format!("deploymatic-store-v6-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deploymatic.db");
+    drop(Store::open(&path).expect("create"));
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE managed_targets;
+             CREATE TABLE managed_targets (
+                 name         TEXT    PRIMARY KEY,
+                 kind         TEXT    NOT NULL CHECK (kind IN ('ssh', 'compose', 's3', 'kubernetes', 'helm', 'webhook', 'script')),
+                 config_json  TEXT    NOT NULL,
+                 ssh_key_name TEXT    REFERENCES ssh_keys(name) ON DELETE SET NULL,
+                 updated_at   INTEGER NOT NULL,
+                 updated_by   TEXT    NOT NULL
+             );
+             INSERT INTO ssh_keys VALUES ('prod', 'pub', '/keys/prod', 'SHA256:x', 1, 'ops@example.com');
+             INSERT INTO managed_targets VALUES ('web', 'ssh', '{\"host\":\"h\"}', 'prod', 7, 'ops@example.com');
+             PRAGMA user_version = 6;",
+        )
+        .expect("downgrade");
+    }
+
+    let store = Store::open(&path).expect("migrate");
+    let targets = store.list_managed_targets().expect("list");
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].name, "web");
+    assert_eq!(targets[0].config_json, "{\"host\":\"h\"}");
+    assert_eq!(targets[0].ssh_key_name.as_deref(), Some("prod"));
+    assert_eq!(targets[0].updated_at, 7);
+
+    let mut pages = targets[0].clone();
+    pages.name = "site".into();
+    pages.kind = "cloudflare_pages".into();
+    pages.ssh_key_name = None;
+    store.upsert_managed_target(&pages).expect("new kind");
+    drop(store);
+    // Opening it again is not another migration.
+    let store = Store::open(&path).expect("reopen");
+    assert_eq!(store.list_managed_targets().expect("list").len(), 2);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -4929,6 +4929,7 @@ c79-entity-icon {
 .entity-icon.script,
 .entity-icon.yaml { background: #eef0f3; color: #1f2a44; }
 .entity-icon.compose { background: #e8f2fd; color: #1d63ed; }
+.entity-icon.cloudflare_pages { background: #fff1e6; color: #c2410c; }
 .entity-icon.s3 { background: #fff4e5; color: #b45309; }
 .entity-icon.kubernetes { background: #eaf1ff; color: #326ce5; }
 .entity-icon.helm { background: #e6f4f8; color: #0f6c8e; }
