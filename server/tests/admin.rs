@@ -4461,3 +4461,63 @@ async fn self_update_checks_everything_before_asking_for_a_passkey() {
             .contains("A deploy is running")
     );
 }
+
+/// "Check for updates": owners only, records what GitHub answers, and does not ask
+/// again within a few seconds.
+#[tokio::test]
+async fn owners_can_check_for_updates_now() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    let github = axum::Router::new()
+        .route(
+            "/latest",
+            axum::routing::get(|| async {
+                HITS.fetch_add(1, Ordering::SeqCst);
+                axum::response::Redirect::temporary("/owner/repo/releases/tag/v999.0.0")
+            }),
+        )
+        .route("/down", axum::routing::get(|| async { "no redirect" }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let github_url = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(listener, github).await });
+
+    let check = async |h: &AdminHarness, cookie: &str, csrf: &str| {
+        h.http
+            .post(format!("{}/api/admin/update/check", h.base))
+            .header(reqwest::header::COOKIE, cookie)
+            .header("x-csrf-token", csrf)
+            .send()
+            .await
+            .expect("check")
+    };
+
+    let app = admin_app(0, seeded_store()).with_latest_release_url(format!("{github_url}/latest"));
+    let h = serve_admin(app).await;
+    let (owner, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (admin, admin_csrf) = login_with_otp(&h, "second@example.com").await;
+    for (cookie, csrf, expected) in [
+        ("", "", StatusCode::UNAUTHORIZED),
+        (admin.as_str(), admin_csrf.as_str(), StatusCode::FORBIDDEN),
+        (owner.as_str(), "wrong", StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(check(&h, cookie, csrf).await.status(), expected);
+    }
+    assert_eq!(HITS.load(Ordering::SeqCst), 0);
+    for _ in 0..2 {
+        let r = check(&h, &owner, &owner_csrf).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let info: Value = r.json().await.expect("json");
+        assert_eq!(info["latest"], "999.0.0");
+        assert_eq!(info["update_available"], true);
+    }
+    assert_eq!(HITS.load(Ordering::SeqCst), 1);
+
+    let app = admin_app(0, seeded_store()).with_latest_release_url(format!("{github_url}/down"));
+    let h = serve_admin(app).await;
+    let (owner, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let r = check(&h, &owner, &owner_csrf).await;
+    assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+}

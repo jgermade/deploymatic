@@ -1,5 +1,5 @@
 <script :setup>
-  const [{ store, notify, apiGet, updateServer }, { fmtTime }] = await $importAll(["../lib/api.js", "../lib/format.js"]);
+  const [{ store, notify, apiGet, updateServer, checkForUpdates }, { fmtTime }] = await $importAll(["../lib/api.js", "../lib/format.js"]);
 
   const SETUP_UPDATE = "curl -fsSL https://jgermade.github.io/deploymatic/setup.sh | sh -s -- update";
 
@@ -43,6 +43,19 @@
       // The new version brings its own panel.
       location.reload();
     }
+  };
+
+  let checking = false;
+  const checkNow = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const found = await checkForUpdates();
+      notify("ok", found.update_available ? `DeployMatic v${found.latest} is available.` : "No newer release.");
+    } catch (e) {
+      notify("err", e.message);
+    }
+    checking = false;
   };
 
   const startUpdate = async () => {
@@ -111,6 +124,11 @@
       Checked every 12 hours against the public GitHub release page. Nothing is downloaded or
       installed automatically.
     </p>
+    <div :if="isOwner && info.check_enabled" class="version-actions">
+      <button class="btn secondary sm" type="button" :disabled="checking || updating" @click="checkNow">
+        {{ checking ? "Checking…" : "Check for updates" }}
+      </button>
+    </div>
   </div>
 
   <div :if="isOwner && selfUpdate && selfUpdate.enabled" class="card" aria-live="polite">

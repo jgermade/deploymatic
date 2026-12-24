@@ -202,12 +202,11 @@ pub fn spawn_update_checker<B: Backends>(app: Arc<App<B>>) {
     };
     tokio::spawn(async move {
         loop {
-            let wait = match fetch_latest(&client, LATEST_RELEASE_URL).await {
+            let wait = match app.check_latest_release(&client).await {
                 Ok(latest) => {
                     if latest > Version::current() {
                         tracing::info!(current = VERSION, latest = %latest, "a newer deploymatic release is available");
                     }
-                    app.set_latest_release(latest, crate::now());
                     CHECK_INTERVAL
                 }
                 Err(e) => {

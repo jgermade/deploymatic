@@ -25,9 +25,13 @@ use crate::{App, Backends, now};
 pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
     Router::new()
         .route("/api/admin/update", get(update_get::<B>))
+        .route("/api/admin/update/check", post(update_check::<B>))
         .route("/api/admin/update/start", post(update_start::<B>))
         .route("/api/admin/update/finish", post(update_finish::<B>))
 }
+
+/// A check this recent answers for the next ones, so clicking does not flood GitHub.
+const RECENT_CHECK_SECS: u64 = 10;
 
 async fn owner<B: Backends>(app: &App<B>, headers: &HeaderMap) -> Result<AuthSession, Response> {
     match load_session_for(app, headers, AdminAction::ManageSettings).await {
@@ -55,6 +59,49 @@ async fn update_get<B: Backends>(State(app): State<Arc<App<B>>>, headers: Header
     }
 }
 
+async fn owner_with_csrf<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+) -> Result<AuthSession, Response> {
+    let auth = owner(app, headers).await?;
+    if !check_csrf_header(headers, &auth.session.csrf_token) {
+        return Err(json_error(StatusCode::FORBIDDEN, "invalid CSRF token"));
+    }
+    Ok(auth)
+}
+
+/// Looks for a newer release now, instead of waiting for the next background check.
+/// Works in every install, also where the panel cannot apply the update.
+async fn update_check<B: Backends>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {
+    if let Err(resp) = owner_with_csrf(&app, &headers).await {
+        return resp;
+    }
+    let info = app.version_info();
+    if !info.check_enabled {
+        return json_error(
+            StatusCode::CONFLICT,
+            "The update check is off in this install.",
+        );
+    }
+    let recent = info
+        .checked_at
+        .is_some_and(|at| now().saturating_sub(at) < RECENT_CHECK_SECS);
+    if !recent {
+        let checked = match crate::version::http_client() {
+            Ok(client) => app.check_latest_release(&client).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = checked {
+            tracing::warn!(error = %e, "update check requested from the panel failed");
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                "Could not check for updates on GitHub. Try again later.",
+            );
+        }
+    }
+    with_security_headers(Json(app.version_info()).into_response())
+}
+
 /// Everything that must hold to ask for an update, except the passkey.
 struct Ready<'a> {
     auth: AuthSession,
@@ -66,10 +113,7 @@ async fn ready<'a, B: Backends>(
     app: &'a App<B>,
     headers: &HeaderMap,
 ) -> Result<Ready<'a>, Response> {
-    let auth = owner(app, headers).await?;
-    if !check_csrf_header(headers, &auth.session.csrf_token) {
-        return Err(json_error(StatusCode::FORBIDDEN, "invalid CSRF token"));
-    }
+    let auth = owner_with_csrf(app, headers).await?;
     let (Some(admin), Some(self_update)) = (app.admin.as_ref(), app.self_update.as_ref()) else {
         return Err(json_error(
             StatusCode::NOT_FOUND,
