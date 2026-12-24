@@ -11,6 +11,7 @@ mod notify;
 mod pipeline;
 mod ratelimit;
 mod runtime_overlay;
+pub mod selfupdate;
 pub mod setup;
 pub mod version;
 
@@ -72,6 +73,7 @@ pub struct App<B: Backends> {
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
     config_source: RwLock<Option<ConfigSource>>,
     update_status: RwLock<version::UpdateStatus>,
+    pub(crate) self_update: Option<selfupdate::SelfUpdate>,
 }
 
 /// Where the YAML configuration was loaded from, and each project's YAML text as
@@ -132,6 +134,7 @@ impl<B: Backends> App<B> {
                 check_enabled: version::check_enabled_from_env(),
                 ..version::UpdateStatus::default()
             }),
+            self_update: None,
         })
     }
 
@@ -141,6 +144,14 @@ impl<B: Backends> App<B> {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .info()
+    }
+
+    /// The published release that would be an update, if any.
+    pub(crate) fn available_update(&self) -> Option<version::Version> {
+        self.update_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .available()
     }
 
     /// Records the latest published release found by the update check.
@@ -333,6 +344,12 @@ impl<B: Backends> App<B> {
     /// Enables `POST /v1/webhooks/github` using the given HMAC-SHA256 shared secret.
     pub fn with_github_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.github_webhook_secret = Some(secret);
+        self
+    }
+
+    /// Lets owners update this install from the admin panel (Helm chart only).
+    pub fn with_self_update(mut self, self_update: selfupdate::SelfUpdate) -> Self {
+        self.self_update = Some(self_update);
         self
     }
 

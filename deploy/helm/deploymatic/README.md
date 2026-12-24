@@ -84,7 +84,39 @@ rbac:
 The namespace DeployMatic runs in is refused unless the entry sets
 `allowOwnNamespace: true`. Never let DeployMatic deploy its own release: the deploy
 would stop the pod running it and leave the release half upgraded. Upgrade DeployMatic
-with `helm upgrade` from CI or by hand.
+with `helm upgrade` from CI or by hand, or from its own panel:
+
+## Updating from the panel
+
+```sh
+helm upgrade deploymatic oci://ghcr.io/jgermade/charts/deploymatic --version <version> \
+  --namespace deploymatic --reset-then-reuse-values --set selfUpdate.enabled=true
+```
+
+From then on, owners get an **Update** button in Admin → Version. Each update is confirmed
+with a passkey and audited, and is refused while a deploy is running.
+
+- The server backs up its database and writes the requested version to one ConfigMap. That
+  is the only right it gets.
+- A separate updater pod accepts only a release newer than its own and starts a Job. The
+  Job verifies that DeployMatic's release workflow signed the chart, then runs
+  `helm upgrade` by digest with your values.
+- The panel is down while the pod is replaced. If the new version is not ready in five
+  minutes, Helm rolls back and the previous version restores the backup if the database
+  had been migrated. Changes made after the backup are then lost; the replaced database
+  stays next to it as `*.failed-update`.
+
+Know before enabling it:
+
+- The updater's service account can write Secrets, Deployments and Services in the release
+  namespace, so whoever controls it controls that namespace. Give DeployMatic a namespace
+  of its own.
+- It cannot widen its own rights: a release that changes the chart's Roles fails, is rolled
+  back, and must be applied by hand.
+- It needs `persistence.enabled`, `updateCheck` and no `image.tag` or `image.digest` of
+  your own (the update would keep running that image).
+- If an update is interrupted and leaves the release in `pending-upgrade`, run
+  `helm rollback` by hand.
 
 ## Secrets
 
@@ -111,11 +143,14 @@ Or keep the whole configuration in a Secret (key `deploymatic.yaml`) with
 | `existingConfigSecret` | `""` | Secret with `deploymatic.yaml`, instead of `config`. |
 | `containerPort` | `8080` | Port the server listens on. |
 | `updateCheck` | `true` | Check GitHub for newer releases (notice in the admin panel). |
+| `selfUpdate.enabled` | `false` | Update button in the panel; see [above](#updating-from-the-panel). |
+| `selfUpdate.chart` | `ghcr.io/jgermade/charts/deploymatic` | Chart repository, or a mirror of it; the signature must be the same. |
+| `selfUpdate.env`, `selfUpdate.resources` | empty | Extra environment (e.g. `HTTPS_PROXY`) and resources of the updater. |
 | `env`, `envFrom` | `[]` | Extra environment, e.g. secrets for `*_env` keys. |
 | `service.type`, `service.port` | `ClusterIP`, `80` | Service. |
 | `ingress.*` | disabled | Ingress; terminate TLS there. |
 | `persistence.*` | enabled, `1Gi` | Volume for `/var/lib/deploymatic`; kept on uninstall. |
-| `serviceAccount.*` | created | Service account; token mounted only with `rbac.namespaces`. |
+| `serviceAccount.*` | created | Service account; token mounted only with `rbac.namespaces` or `selfUpdate.enabled`. |
 | `rbac.namespaces` | `[]` | Namespaces DeployMatic may deploy into. |
 | `rbac.defaultRules` | kubernetes target | Rules for entries without their own `rules`. |
 | `podSecurityContext`, `securityContext` | non-root, read-only root | Pod and container security. |

@@ -227,23 +227,29 @@ struct AdminHarness {
 }
 
 async fn start_admin_with_store(delay_ms: u64, store: Store) -> AdminHarness {
-    let app = Arc::new(
-        App::<AdminFakes>::new(
-            Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
-            Fetcher,
-            CountingResolver::default(),
-            RecordingVerifier::default(),
-            RecordingRunner {
-                delay_ms,
-                ..Default::default()
-            },
-            FakeMailer::default(),
-            NoopReporter,
-            NoopNotifier,
-            store,
-        )
-        .expect("app"),
-    );
+    serve_admin(admin_app(delay_ms, store)).await
+}
+
+fn admin_app(delay_ms: u64, store: Store) -> App<AdminFakes> {
+    App::<AdminFakes>::new(
+        Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
+        Fetcher,
+        CountingResolver::default(),
+        RecordingVerifier::default(),
+        RecordingRunner {
+            delay_ms,
+            ..Default::default()
+        },
+        FakeMailer::default(),
+        NoopReporter,
+        NoopNotifier,
+        store,
+    )
+    .expect("app")
+}
+
+async fn serve_admin(app: App<AdminFakes>) -> AdminHarness {
+    let app = Arc::new(app);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -262,6 +268,16 @@ async fn start_admin_with_store(delay_ms: u64, store: Store) -> AdminHarness {
 }
 
 async fn start_admin(delay_ms: u64) -> AdminHarness {
+    start_admin_with_store(delay_ms, seeded_store()).await
+}
+
+async fn start_admin_with_self_update(
+    self_update: deploymatic::selfupdate::SelfUpdate,
+) -> AdminHarness {
+    serve_admin(admin_app(0, seeded_store()).with_self_update(self_update)).await
+}
+
+fn seeded_store() -> Store {
     let store = Store::open_in_memory().expect("store");
     let smtp_json = r#"{"host":"smtp.example.com","port":587,"from":"deploymatic@example.com","tls":"starttls"}"#;
     store
@@ -275,7 +291,7 @@ async fn start_admin(delay_ms: u64) -> AdminHarness {
             1,
         )
         .expect("seed second admin");
-    start_admin_with_store(delay_ms, store).await
+    store
 }
 
 async fn start_admin_fresh() -> AdminHarness {
@@ -4312,4 +4328,104 @@ async fn oidc_trigger_sub_patterns_are_checked_on_save() {
     }
     let ok = save("project_path:acme/app:ref_type:tag:ref:v*").await;
     assert_eq!(ok.status(), StatusCode::OK);
+}
+
+/// Updating from the panel: owners only, only to the release on offer, never over a
+/// running deploy, and always with a passkey.
+#[tokio::test]
+async fn self_update_checks_everything_before_asking_for_a_passkey() {
+    use deploymatic::selfupdate::{Channel, SelfUpdate};
+    use deploymatic::version::Version;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let h = start_admin(0).await;
+    let (owner, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let r = h
+        .http
+        .get(format!("{}/api/admin/update", h.base))
+        .header(reqwest::header::COOKIE, &owner)
+        .send()
+        .await
+        .expect("get");
+    let body: Value = r.json().await.expect("json");
+    assert_eq!(body, json!({ "enabled": false }));
+    let start = async |h: &AdminHarness, cookie: &str, csrf: &str, version: &str| {
+        h.http
+            .post(format!("{}/api/admin/update/start", h.base))
+            .header(reqwest::header::COOKIE, cookie)
+            .header("x-csrf-token", csrf)
+            .json(&json!({ "version": version }))
+            .send()
+            .await
+            .expect("start")
+    };
+    let r = start(&h, &owner, &owner_csrf, "999.0.0").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let dir = std::env::temp_dir().join(format!("deploymatic-admin-update-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let kubectl = dir.join("kubectl");
+    let data = dir.join("data.json");
+    std::fs::write(&data, "").expect("data");
+    std::fs::write(&kubectl, format!("#!/bin/sh\ncat '{}'\n", data.display())).expect("write");
+    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let channel = Channel::new(kubectl, "dm".into(), "dm-updater".into()).expect("channel");
+    let h = start_admin_with_self_update(SelfUpdate::new(channel, dir.join("db"))).await;
+    let (owner, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (admin, admin_csrf) = login_with_otp(&h, "second@example.com").await;
+
+    let status = async |cookie: &str, csrf: &str, version: &str| {
+        start(&h, cookie, csrf, version).await.status()
+    };
+    assert_eq!(
+        status(&admin, &admin_csrf, "999.0.0").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(&owner, "wrong", "999.0.0").await,
+        StatusCode::FORBIDDEN
+    );
+    // Nothing on offer yet, then another version.
+    assert_eq!(
+        status(&owner, &owner_csrf, "999.0.0").await,
+        StatusCode::CONFLICT
+    );
+    h.app
+        .set_latest_release(Version::parse("999.0.0").expect("version"), 1);
+    assert_eq!(
+        status(&owner, &owner_csrf, "998.0.0").await,
+        StatusCode::CONFLICT
+    );
+    // All in order, but the account has no passkey.
+    let r = start(&h, &owner, &owner_csrf, "999.0.0").await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(r.text().await.expect("text").contains("passkey"));
+
+    // An update or a deploy under way.
+    let request = json!({ "id": "0123456789abcdef", "version": "999.0.0", "requested_at": deploymatic::now() });
+    std::fs::write(&data, json!({ "request": request.to_string() }).to_string()).expect("data");
+    let r = start(&h, &owner, &owner_csrf, "999.0.0").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert!(r.text().await.expect("text").contains("already running"));
+    std::fs::write(&data, "").expect("data");
+    h.app
+        .store
+        .create_deploy(&deploymatic_store::NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.0.0",
+            issuer: "github",
+            subject: None,
+            claims: &json!({}),
+            requested_at: 1,
+        })
+        .expect("deploy");
+    let r = start(&h, &owner, &owner_csrf, "999.0.0").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert!(
+        r.text()
+            .await
+            .expect("text")
+            .contains("A deploy is running")
+    );
 }

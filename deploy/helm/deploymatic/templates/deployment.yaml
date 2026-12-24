@@ -52,6 +52,12 @@ spec:
             - name: DEPLOYMATIC_UPDATE_CHECK
               value: "off"
             {{- end }}
+            {{- if .Values.selfUpdate.enabled }}
+            - name: DEPLOYMATIC_SELF_UPDATE_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: DEPLOYMATIC_SELF_UPDATE_CONFIGMAP
+              value: {{ include "deploymatic.updaterName" . | quote }}
+            {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

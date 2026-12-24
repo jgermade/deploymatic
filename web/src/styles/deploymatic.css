@@ -1141,6 +1141,10 @@ button.link {
   font-size: var(--text-sm);
 }
 
+.version-result {
+  overflow-wrap: anywhere;
+}
+
 .version-actions {
   display: flex;
   flex-wrap: wrap;

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use deploymatic::selfupdate::{Channel, SelfUpdate};
 use deploymatic::{
     App, Backends, HttpNotifier, OptionalGitHubReporter, OptionalSmtpMailer, router,
 };
@@ -15,6 +16,7 @@ use deploymatic_store::Store;
 use deploymatic_targets::{AwsObjectStore, OciArtifactSource, Runner, Tools};
 
 const USAGE: &str = "usage: deploymatic <check-config|serve|setup-token> <config.yaml>\n       \
+                     deploymatic <updater|update-release>   (started by the Helm chart)\n       \
                      deploymatic --version";
 const COSIGN_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -41,6 +43,8 @@ fn main() -> ExitCode {
         ["check-config", path] => check_config(Path::new(path)),
         ["serve", path] => serve(Path::new(path)),
         ["setup-token", path] => setup_token(Path::new(path)),
+        ["updater"] => block_on(deploymatic::selfupdate::run_updater()),
+        ["update-release"] => block_on(deploymatic::selfupdate::run_update()),
         ["--version" | "-V"] => {
             println!("deploymatic {}", deploymatic::version::VERSION);
             ExitCode::SUCCESS
@@ -118,6 +122,11 @@ fn setup_token(path: &Path) -> ExitCode {
 }
 
 fn serve(path: &Path) -> ExitCode {
+    block_on(run(path))
+}
+
+/// Runs a long-lived command with logging and an async runtime.
+fn block_on(command: impl Future<Output = Result<(), String>>) -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -131,7 +140,7 @@ fn serve(path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(path)) {
+    match runtime.block_on(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
@@ -142,7 +151,7 @@ fn serve(path: &Path) -> ExitCode {
 
 async fn run(path: &Path) -> Result<(), String> {
     let config = Config::load(path).map_err(|e| e.to_string())?;
-    let store = Store::open(&config.server.database)
+    let store = deploymatic::selfupdate::open_store(&config.server.database)
         .map_err(|e| format!("{}: {e}", config.server.database.display()))?;
     let interrupted = store
         .fail_interrupted(i64::try_from(deploymatic::now()).unwrap_or(i64::MAX))
@@ -176,6 +185,8 @@ async fn run(path: &Path) -> Result<(), String> {
         helm = ?tools.helm,
         "helper programs"
     );
+    let self_update = Channel::from_env(tools.kubectl.as_deref())?
+        .map(|channel| SelfUpdate::new(channel, config.server.database.clone()));
     let has_s3 = config
         .projects
         .values()
@@ -244,6 +255,14 @@ async fn run(path: &Path) -> Result<(), String> {
     )?;
     if let Some(secret) = webhook_secret {
         app = app.with_github_webhook_secret(secret);
+    }
+    if let Some(self_update) = self_update {
+        tracing::info!("updates from the admin panel enabled");
+        deploymatic::selfupdate::spawn_marker_cleanup(
+            self_update.channel.clone(),
+            self_update.database.clone(),
+        );
+        app = app.with_self_update(self_update);
     }
     app.load_config_source(path);
     app.load_ui_notifications().await;
