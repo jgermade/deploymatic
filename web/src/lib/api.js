@@ -272,6 +272,12 @@ export async function loginWithPasskey(email) {
   await refreshState();
 }
 
+/** Owner only: asks GitHub for the latest release now. Returns the version info. */
+export async function checkForUpdates() {
+  store.version = await apiPost("/api/admin/update/check", {});
+  return store.version;
+}
+
 /** Owner only: updates this server to `version`, confirmed with a passkey. */
 export const updateServer = (version) =>
   passkeyCeremony("/api/admin/update/start", { version }, "/api/admin/update/finish");

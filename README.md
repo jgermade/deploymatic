@@ -144,7 +144,7 @@ and the SMTP settings saved, and the owner is signed in.
 `deploymatic --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`
 redirect; nothing is downloaded). Owners see a notice and the update command under
-Admin → Version. Set `DEPLOYMATIC_UPDATE_CHECK=off` to disable the check. With the Helm
+Admin → Version, where **Check for updates** looks again right away. Set `DEPLOYMATIC_UPDATE_CHECK=off` to disable the check. With the Helm
 chart, `selfUpdate.enabled=true` lets owners install the update from there; see
 [the chart's README](deploy/helm/deploymatic/README.md#updating-from-the-panel).
 

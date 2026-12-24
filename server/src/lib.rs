@@ -73,6 +73,7 @@ pub struct App<B: Backends> {
     locks: std::sync::Mutex<HashMap<(String, String), TargetLock>>,
     config_source: RwLock<Option<ConfigSource>>,
     update_status: RwLock<version::UpdateStatus>,
+    latest_release_url: String,
     pub(crate) self_update: Option<selfupdate::SelfUpdate>,
 }
 
@@ -134,6 +135,7 @@ impl<B: Backends> App<B> {
                 check_enabled: version::check_enabled_from_env(),
                 ..version::UpdateStatus::default()
             }),
+            latest_release_url: version::LATEST_RELEASE_URL.to_owned(),
             self_update: None,
         })
     }
@@ -144,6 +146,23 @@ impl<B: Backends> App<B> {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .info()
+    }
+
+    /// Checks for releases at another URL (tests).
+    #[must_use]
+    pub fn with_latest_release_url(mut self, url: String) -> Self {
+        self.latest_release_url = url;
+        self
+    }
+
+    /// Asks GitHub for the latest release now and records it.
+    pub(crate) async fn check_latest_release(
+        &self,
+        client: &reqwest::Client,
+    ) -> Result<version::Version, String> {
+        let latest = version::fetch_latest(client, &self.latest_release_url).await?;
+        self.set_latest_release(latest, now());
+        Ok(latest)
     }
 
     /// The published release that would be an update, if any.
