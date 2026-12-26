@@ -82,7 +82,11 @@ and `/bin`, not `PATH`.
 - **kubernetes** — runs `kubectl set image <workload> <container>=<image@digest>`
   and waits for `kubectl rollout status`.
 - **helm** — runs `helm upgrade --install --atomic --wait` pinning `<image@digest>`
-  and/or `<digest>` via `--set-string`.
+  and/or `<digest>` via `--set-string`. For an `oci://` chart, `chart_version` pins its
+  version (`{{version}}`, `{{version_number}}` or a fixed one; unset, the newest is used)
+  and the `registries` credentials log in to a private one. `reuse_values: true` upgrades
+  an existing release keeping the values it was installed with (without it, only
+  `values_files` and the chart's defaults apply) and never installs a new one.
 
 ## Install
 

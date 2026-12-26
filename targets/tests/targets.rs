@@ -521,6 +521,8 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
         release: "api".into(),
         namespace: "prod".into(),
         chart: "oci://ghcr.io/owner/charts/api".into(),
+        chart_version: None,
+        reuse_values: false,
         values_files: vec![PathBuf::from("/etc/deploymatic/values-prod.yaml")],
         set_image: Some("image.ref".into()),
         set_digest: Some("image.digest".into()),
@@ -551,12 +553,80 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
     );
 }
 
+/// `reuse_values` keeps the release's values and never installs; the chart is pulled at
+/// the deployed version with the registry's credentials, in a file that is gone after.
+#[tokio::test]
+async fn helm_pins_the_chart_version_and_logs_in_to_a_private_registry() {
+    let _guard = SCRIPT_LOCK.lock().await;
+    let dir = test_dir("helm-private");
+    let copy = dir.join("auth.json");
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --registry-config ] && cat "$2" > {}; shift; done"#,
+        copy.display()
+    );
+    let helm = fake(&dir, "helm", &body);
+    let target = Target::Helm {
+        release: "api".into(),
+        namespace: "prod".into(),
+        chart: "oci://ghcr.io/owner/charts/api".into(),
+        chart_version: Some("{{version_number}}".into()),
+        reuse_values: true,
+        values_files: vec![],
+        set_image: None,
+        set_digest: Some("image.digest".into()),
+        set_version: None,
+        kubeconfig: None,
+        context: None,
+        timeout_secs: None,
+    };
+    let configs = std::collections::BTreeMap::from([(
+        "ghcr.io".to_owned(),
+        deploymatic_config::RegistryAuthConfig {
+            username: Some("bot".into()),
+            username_env: None,
+            password_env: "TOKEN".into(),
+        },
+    )]);
+    let registries =
+        deploymatic_artifact::RegistryCredentials::from_config_with_env(&configs, |_| {
+            Some("s3cret".into())
+        })
+        .expect("credentials");
+    runner(Tools {
+        helm: Some(helm.clone()),
+        ..Default::default()
+    })
+    .with_registries(registries)
+    .run(&target, &job())
+    .await
+    .expect("helm deployed");
+
+    let recorded = calls(&helm);
+    let args: Vec<&str> = recorded[0]
+        .split(" @ ")
+        .next()
+        .expect("args")
+        .split('|')
+        .collect();
+    assert!(args.contains(&"--reset-then-reuse-values"), "{args:?}");
+    assert!(!args.contains(&"--install"), "{args:?}");
+    let after = |flag: &str| args[args.iter().position(|a| *a == flag).expect("flag") + 1];
+    assert_eq!(after("--version"), "1.2.3");
+    assert!(!recorded[0].contains("s3cret"));
+    let auth = std::fs::read_to_string(&copy).expect("registry config was readable");
+    // base64("bot:s3cret")
+    assert!(auth.contains("Ym90OnMzY3JldA=="), "{auth}");
+    assert!(!PathBuf::from(after("--registry-config")).exists());
+}
+
 #[tokio::test]
 async fn helm_without_binary_fails() {
     let target = Target::Helm {
         release: "api".into(),
         namespace: "prod".into(),
         chart: "/srv/charts/api".into(),
+        chart_version: None,
+        reuse_values: false,
         values_files: vec![],
         set_image: Some("image.ref".into()),
         set_digest: None,

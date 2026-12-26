@@ -862,6 +862,8 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             release,
             namespace,
             chart,
+            chart_version,
+            reuse_values: _,
             values_files,
             set_image,
             set_digest,
@@ -887,6 +889,20 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
                     format!("{path}.chart"),
                     "must be an absolute path or an oci:// chart reference",
                 );
+            }
+            if let Some(version) = chart_version {
+                if !chart.starts_with("oci://") {
+                    errors.push(
+                        format!("{path}.chart_version"),
+                        "only applies to an oci:// chart",
+                    );
+                }
+                if !is_valid_helm_chart_version(version) {
+                    errors.push(
+                        format!("{path}.chart_version"),
+                        "must be {{version}}, {{version_number}} or an exact version (e.g. 1.2.3)",
+                    );
+                }
             }
             for (i, vf) in values_files.iter().enumerate() {
                 if !vf.is_absolute() {
@@ -984,6 +1000,20 @@ fn is_valid_helm_chart(value: &str) -> bool {
     } else {
         std::path::Path::new(value).is_absolute()
     }
+}
+
+/// An exact version, so a deploy never picks "the newest that matches" a range.
+fn is_valid_helm_chart_version(value: &str) -> bool {
+    matches!(value, "{{version}}" | "{{version_number}}")
+        || (value.split('.').count() >= 3
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+            && value.starts_with(|c: char| c.is_ascii_digit())
+            && value
+                .split(['-', '+'])
+                .next()
+                .is_some_and(|core| core.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
 }
 
 fn is_valid_helm_key(value: &str) -> bool {

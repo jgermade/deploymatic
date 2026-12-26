@@ -201,7 +201,8 @@ async fn run(path: &Path) -> Result<(), String> {
         tools,
         OciArtifactSource::with_credentials(registry_creds.clone()),
         object_store,
-    );
+    )
+    .with_registries(registry_creds.clone());
     let mailer = OptionalSmtpMailer::from_config(config.admin.as_ref());
     let admin_public_url = config.admin.as_ref().map(|a| a.public_url.clone());
     if let Some(admin) = &config.admin {

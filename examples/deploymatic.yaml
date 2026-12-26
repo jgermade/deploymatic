@@ -158,4 +158,14 @@ projects:
 #     set_version: image.tag
 #     kubeconfig: /etc/deploymatic/kubeconfig
 #     timeout_secs: 300
+#
+# Upgrading a release that already exists, from a private chart published with each version:
+#   target:
+#     type: helm
+#     release: my-app
+#     namespace: prod
+#     chart: oci://ghcr.io/owner/charts/my-app   # credentials: `registries`, above
+#     chart_version: '{{version_number}}'        # the chart of the version deployed (v1.2.3 -> 1.2.3)
+#     reuse_values: true                         # keep the values it was installed with; never installs
+#     set_digest: image.digest
 
