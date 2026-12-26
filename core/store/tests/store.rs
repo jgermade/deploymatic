@@ -837,3 +837,48 @@ fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn session_ttl_shortens_open_sessions_and_never_extends_them() {
+    use deploymatic_store::{AdminSession, SESSION_TTL_SETTING};
+
+    let store = Store::open_in_memory().expect("open");
+    for (hash, created_at) in [("old", 1_000), ("new", 5_000)] {
+        store
+            .create_admin_session(&AdminSession {
+                token_hash: hash.into(),
+                email: "ops@example.com".into(),
+                csrf_token: "csrf".into(),
+                created_at,
+                expires_at: created_at + 28_800,
+            })
+            .expect("create session");
+    }
+    let expires_at = |hash: &str| {
+        store
+            .get_admin_session(hash)
+            .expect("get")
+            .expect("session")
+            .expires_at
+    };
+    let stored = || store.get_admin_setting(SESSION_TTL_SETTING).expect("get");
+
+    store
+        .set_admin_session_ttl(Some(86_400), 28_800, 6_000)
+        .expect("lengthen");
+    assert_eq!(stored().as_deref(), Some("86400"));
+    assert_eq!(expires_at("old"), 29_800);
+
+    store
+        .set_admin_session_ttl(Some(3_600), 28_800, 6_000)
+        .expect("shorten");
+    assert_eq!(expires_at("old"), 4_600);
+    assert_eq!(expires_at("new"), 8_600);
+
+    // Back to the configured lifetime, which here is shorter still.
+    store
+        .set_admin_session_ttl(None, 600, 6_000)
+        .expect("reset");
+    assert_eq!(stored(), None);
+    assert_eq!(expires_at("new"), 5_600);
+}

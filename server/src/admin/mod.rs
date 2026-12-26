@@ -33,7 +33,9 @@ use deploymatic_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
 use deploymatic_policy::{
     AdminAction, AdminDenial, authorize_admin, authorize_admin_login, normalize_email,
 };
-use deploymatic_store::{AdminSession, DeployFilter, NewDeploy, Status, StoreError};
+use deploymatic_store::{
+    AdminSession, DeployFilter, NewDeploy, SESSION_TTL_SETTING, Status, StoreError,
+};
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -517,6 +519,29 @@ async fn load_smtp_settings<B: Backends>(app: &App<B>) -> Result<Option<SmtpSett
     Ok(None)
 }
 
+/// Session lifetimes an owner can choose in Settings, besides the configured one.
+const SESSION_TTL_CHOICES: [u32; 5] = [3_600, 8 * 3_600, 24 * 3_600, 7 * 86_400, 30 * 86_400];
+
+/// The lifetime of new sessions: the one chosen in Settings, or else
+/// `admin.session_ttl_secs` from the config.
+async fn session_ttl_secs<B: Backends>(app: &App<B>, configured: u64) -> Result<u64, String> {
+    let stored = app
+        .with_store(|s| s.get_admin_setting(SESSION_TTL_SETTING))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(raw) = stored else {
+        return Ok(configured);
+    };
+    // Never trust a stored value that could not have been chosen.
+    match raw.parse::<u32>() {
+        Ok(secs) if SESSION_TTL_CHOICES.contains(&secs) => Ok(u64::from(secs)),
+        _ => {
+            tracing::warn!("ignoring an invalid stored session lifetime");
+            Ok(configured)
+        }
+    }
+}
+
 async fn create_session_and_cookie<B: Backends>(
     app: &App<B>,
     email: &str,
@@ -529,8 +554,9 @@ async fn create_session_and_cookie<B: Backends>(
     let raw_token = random_token_b64url(32);
     let token_hash = sha256_hex(raw_token.as_bytes());
     let csrf_token = random_hex(32);
+    let ttl_secs = session_ttl_secs(app, admin_cfg.session_ttl_secs).await?;
     let now_secs = now();
-    let expires_at = now_secs.saturating_add(admin_cfg.session_ttl_secs);
+    let expires_at = now_secs.saturating_add(ttl_secs);
     let session = AdminSession {
         token_hash,
         email: email.to_owned(),
@@ -543,7 +569,7 @@ async fn create_session_and_cookie<B: Backends>(
         .map_err(|e| e.to_string())?;
     Ok(build_session_cookie(
         &raw_token,
-        admin_cfg.session_ttl_secs,
+        ttl_secs,
         admin_cfg.is_https(),
     ))
 }

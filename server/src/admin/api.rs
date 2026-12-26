@@ -31,11 +31,11 @@ use super::passkey_info::{PasskeyKind, passkey_kind, provider_name};
 
 use super::{
     DASHBOARD_DENIAL_LIMIT, DASHBOARD_DEPLOY_LIMIT, MAX_OTP_ATTEMPTS, OTP_TTL_SECS, PendingSetup,
-    SessionAuth, check_csrf_header, clear_session_cookie, constant_time_eq,
+    SESSION_TTL_CHOICES, SessionAuth, check_csrf_header, clear_session_cookie, constant_time_eq,
     create_session_and_cookie, db_time, extract_session_cookie, generate_otp_code, hash_otp,
     is_setup_mode, json_error, load_session_for, load_smtp_settings, lookup_user_role,
-    non_empty_trimmed, normalize_email, now, parse_smtp_tls, random_hex, sha256_hex,
-    too_many_requests_json, validate_passkey_name, with_security_headers,
+    non_empty_trimmed, normalize_email, now, parse_smtp_tls, random_hex, session_ttl_secs,
+    sha256_hex, too_many_requests_json, validate_passkey_name, with_security_headers,
 };
 
 pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
@@ -59,6 +59,10 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/api/admin/users/delete", post(users_delete::<B>))
         .route("/api/admin/settings", get(settings_get::<B>))
         .route("/api/admin/settings/smtp", post(settings_smtp_post::<B>))
+        .route(
+            "/api/admin/settings/session",
+            post(settings_session_post::<B>),
+        )
         .route("/api/admin/passkeys", get(passkeys_get::<B>))
         .route("/api/admin/passkeys/{id}/rename", post(passkey_rename::<B>))
         .route("/api/admin/passkeys/{id}/delete", post(passkey_delete::<B>))
@@ -1586,7 +1590,113 @@ async fn settings_get<B: Backends>(State(app): State<Arc<App<B>>>, headers: Head
         })
     });
 
-    json_ok(json!({ "smtp": smtp_json }))
+    let session_json = match session_settings_json(&app).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot load the session lifetime");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+
+    json_ok(json!({ "smtp": smtp_json, "session": session_json }))
+}
+
+/// Session lifetime from the config; admin routes only exist when it is set.
+fn configured_session_ttl<B: Backends>(app: &App<B>) -> Result<u64, String> {
+    app.config()
+        .admin
+        .as_ref()
+        .map(|a| a.session_ttl_secs)
+        .ok_or_else(|| "admin panel is disabled".to_owned())
+}
+
+async fn session_settings_json<B: Backends>(app: &App<B>) -> Result<serde_json::Value, String> {
+    let configured = configured_session_ttl(app)?;
+    let ttl_secs = session_ttl_secs(app, configured).await?;
+    let mut choices: Vec<u64> = SESSION_TTL_CHOICES.map(u64::from).to_vec();
+    choices.push(configured);
+    choices.sort_unstable();
+    choices.dedup();
+    Ok(json!({
+        "ttl_secs": ttl_secs,
+        "configured_ttl_secs": configured,
+        "choices": choices,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SessionSettingsBody {
+    ttl_secs: u64,
+}
+
+async fn settings_session_post<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<SessionSettingsBody>,
+) -> Response {
+    let auth = match load_session_for(&app, &headers, AdminAction::ManageSettings).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "owner role required"),
+    };
+    if !check_csrf_header(&headers, &auth.session.csrf_token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+
+    let internal = |e: String| {
+        tracing::error!(error = %e, "cannot change the session lifetime");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+    };
+    let configured = match configured_session_ttl(&app) {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
+    // Choosing the configured lifetime goes back to following the config.
+    let chosen = if body.ttl_secs == configured {
+        None
+    } else {
+        match SESSION_TTL_CHOICES
+            .into_iter()
+            .find(|c| u64::from(*c) == body.ttl_secs)
+        {
+            Some(secs) => Some(secs),
+            None => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Choose one of the listed session lifetimes.",
+                );
+            }
+        }
+    };
+    let previous = match session_ttl_secs(&app, configured).await {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
+    let now_secs = now();
+    if let Err(e) = app
+        .with_store(move |s| {
+            s.set_admin_session_ttl(chosen, db_time(configured), db_time(now_secs))
+        })
+        .await
+    {
+        return internal(e.to_string());
+    }
+
+    super::config_api::record_audit_event(
+        &app,
+        &auth.session.email,
+        auth.role.as_str(),
+        "session.update",
+        "session",
+        "duration",
+        json!({ "previous_ttl_secs": previous, "ttl_secs": body.ttl_secs }),
+    )
+    .await;
+
+    tracing::info!(actor = %auth.session.email, ttl_secs = body.ttl_secs, "session lifetime updated");
+    json_ok(json!({ "ok": true, "message": "Session duration saved." }))
 }
 
 async fn settings_smtp_post<B: Backends>(
