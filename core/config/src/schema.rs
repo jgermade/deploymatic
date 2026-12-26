@@ -240,6 +240,7 @@ pub struct AdminConfig {
     #[serde(default)]
     pub emails: Vec<String>,
     /// Admin session lifetime in seconds. Defaults to 28800 (8 hours).
+    /// An owner can choose another one in the panel, which takes precedence.
     #[serde(default = "default_admin_session_ttl_secs")]
     pub session_ttl_secs: u64,
     /// Optional default SMTP relay configuration. Can also be configured interactively

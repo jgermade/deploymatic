@@ -1,7 +1,8 @@
 <script :setup>
-  const { apiGet, apiPost, notify } = await $importAll(["../lib/api.js"]).then(
-    ([m]) => m,
-  );
+  const [{ apiGet, apiPost, confirmAction, notify }, { fmtDuration }] = await $importAll([
+    "../lib/api.js",
+    "../lib/format.js",
+  ]);
 
   let host = "";
   let port = "587";
@@ -12,9 +13,19 @@
   let hasPassword = false;
   let busy = false;
 
+  let session = null;
+  let sessionTtl = 0;
+  let sessionBusy = false;
+
+  const loadSession = (data) => {
+    session = data.session;
+    sessionTtl = data.session.ttl_secs;
+  };
+
   const load = async () => {
     try {
       const data = await apiGet("/api/admin/settings");
+      loadSession(data);
       if (data.smtp) {
         host = data.smtp.host || "";
         port = String(data.smtp.port || 587);
@@ -49,14 +60,65 @@
     }
   };
 
+  const saveSession = async () => {
+    const ttl = sessionTtl;
+    if (ttl < session.ttl_secs) {
+      const ok = await confirmAction({
+        title: `Shorten sessions to ${fmtDuration(ttl)}?`,
+        body: "Everyone who signed in longer ago than that is signed out now, and that can include you.",
+        confirmLabel: "Shorten sessions",
+      });
+      if (!ok) return;
+    }
+    sessionBusy = true;
+    try {
+      const res = await apiPost("/api/admin/settings/session", { ttl_secs: ttl });
+      notify("ok", res.message);
+      // Only the session part: unsaved SMTP fields stay as typed.
+      loadSession(await apiGet("/api/admin/settings"));
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      sessionBusy = false;
+    }
+  };
+
   await load();
 </script>
 
-<section class="view-enter" aria-label="Email (SMTP)">
+<section class="view-enter" aria-label="Settings">
   <div class="section-intro">
     <p class="lede">
-      Outbound SMTP relay used for one-time sign-in codes. Changes apply immediately, without a restart.
+      Session duration and the outbound SMTP relay used for one-time sign-in codes. No restart needed.
     </p>
+  </div>
+
+  <div class="card" :if="session">
+    <h3>Sessions</h3>
+    <form @submit.prevent="saveSession">
+      <label for="s-session">Stay signed in for</label>
+      <select
+        id="s-session"
+        class="cselect"
+        aria-describedby="s-session-hint"
+        :value="String(sessionTtl)"
+        @change="sessionTtl = Number($event.target.value)"
+      >
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option
+          :each="secs in session.choices"
+          :key="secs"
+          :value="String(secs)"
+          :selected="secs === sessionTtl"
+        >{{ fmtDuration(secs) }}{{ secs === session.configured_ttl_secs ? " (server default)" : "" }}</option>
+      </select>
+      <p id="s-session-hint" class="field-hint">
+        Counted from sign-in, for every user. A longer duration applies from the next sign-in; a shorter one also applies to open sessions.
+      </p>
+      <button class="btn" type="submit" :disabled="sessionBusy || sessionTtl === session.ttl_secs">
+        {{ sessionBusy ? "Saving…" : "Save session duration" }}
+      </button>
+    </form>
   </div>
 
   <div class="card">

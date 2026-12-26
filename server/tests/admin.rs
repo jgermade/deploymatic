@@ -4521,3 +4521,122 @@ async fn owners_can_check_for_updates_now() {
     let r = check(&h, &owner, &owner_csrf).await;
     assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn owner_chooses_the_session_duration() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (admin_cookie, admin_csrf) = login_with_otp(&h, "second@example.com").await;
+    let post = |cookie: String, csrf: String, ttl: serde_json::Value| {
+        h.http
+            .post(format!("{}/api/admin/settings/session", h.base))
+            .header(reqwest::header::COOKIE, cookie)
+            .header("x-csrf-token", csrf)
+            .json(&serde_json::json!({ "ttl_secs": ttl }))
+            .send()
+    };
+    let session = || async {
+        let body: serde_json::Value = h
+            .http
+            .get(format!("{}/api/admin/settings", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("settings")
+            .json()
+            .await
+            .expect("settings json");
+        body["session"].clone()
+    };
+
+    // The config applies until an owner chooses.
+    assert_eq!(
+        session().await,
+        serde_json::json!({
+            "ttl_secs": 3600,
+            "configured_ttl_secs": 3600,
+            "choices": [3600, 28800, 86400, 604_800, 2_592_000],
+        })
+    );
+
+    // Owners only, with the CSRF token, and only the listed durations.
+    for (c, t, ttl, status) in [
+        ("", "", 86_400, StatusCode::UNAUTHORIZED),
+        (&admin_cookie, &admin_csrf, 86_400, StatusCode::FORBIDDEN),
+        (&cookie, "wrong", 86_400, StatusCode::FORBIDDEN),
+        (&cookie, &csrf, 0, StatusCode::BAD_REQUEST),
+        (&cookie, &csrf, 86_401, StatusCode::BAD_REQUEST),
+        (&cookie, &csrf, 31_536_000, StatusCode::BAD_REQUEST),
+    ] {
+        let res = post(c.to_owned(), t.to_owned(), ttl.into())
+            .await
+            .expect("post");
+        assert_eq!(res.status(), status, "ttl {ttl}");
+    }
+    assert_eq!(session().await["ttl_secs"], 3600);
+
+    let res = post(cookie.clone(), csrf.clone(), 86_400.into())
+        .await
+        .expect("post");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(session().await["ttl_secs"], 86_400);
+
+    // The next sign-in gets it, in the cookie and in the stored session.
+    let sign_in = |email: &'static str| {
+        let h = &h;
+        async move {
+            post_form(h, "/auth/otp/request", None, &[("email", email)]).await;
+            let code = h.app.mailer.last_code(email).expect("code");
+            post_form(
+                h,
+                "/auth/otp/verify",
+                None,
+                &[("email", email), ("code", &code)],
+            )
+            .await
+        }
+    };
+    let set_cookie = |res: &reqwest::Response| {
+        res.headers()[reqwest::header::SET_COOKIE]
+            .to_str()
+            .expect("cookie")
+            .to_owned()
+    };
+    let res = sign_in("second@example.com").await;
+    assert!(set_cookie(&res).contains("Max-Age=86400"));
+    let new_cookie = extract_cookie_header(&res).expect("session cookie");
+    let token = new_cookie.split_once('=').expect("pair").1;
+    let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(token));
+    let stored = |hash: &str| {
+        h.app
+            .store
+            .get_admin_session(hash)
+            .expect("get")
+            .expect("session")
+    };
+    let long = stored(&hash);
+    assert_eq!(long.expires_at - long.created_at, 86_400);
+
+    // Shortening applies to it too, and the configured value clears the choice.
+    let res = post(cookie.clone(), csrf.clone(), 3600.into())
+        .await
+        .expect("post");
+    assert_eq!(res.status(), StatusCode::OK);
+    let short = stored(&hash);
+    assert_eq!(short.expires_at - short.created_at, 3600);
+    assert_eq!(
+        h.app
+            .store
+            .get_admin_setting("session_ttl_secs")
+            .expect("get"),
+        None
+    );
+
+    // A stored value nobody could have chosen is ignored.
+    h.app
+        .store
+        .set_admin_setting("session_ttl_secs", "999999999", 0)
+        .expect("set");
+    let res = sign_in("second@example.com").await;
+    assert!(set_cookie(&res).contains("Max-Age=3600"));
+}

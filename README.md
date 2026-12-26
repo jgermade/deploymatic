@@ -141,6 +141,11 @@ DeployMatic then emails a 6-digit code to the owner using those SMTP settings. E
 it proves both the owner address and the SMTP configuration; only then are the owner
 and the SMTP settings saved, and the owner is signed in.
 
+Sessions last 8 hours from sign-in, or `admin.session_ttl_secs`. An owner can choose
+another duration under Admin → Settings (1, 8 or 24 hours, 7 or 30 days), which takes
+precedence over the file; choosing the "server default" goes back to it. A shorter
+duration also applies to sessions already open.
+
 `deploymatic --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`
 redirect; nothing is downloaded). Owners see a notice and the update command under

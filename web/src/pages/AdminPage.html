@@ -44,7 +44,7 @@
     </div>
     <div :if="section !== 'audit'">
       <h1>Admin</h1>
-      <p class="lede">Users and roles, system email settings, version and the styleguide.</p>
+      <p class="lede">Users and roles, email and session settings, version and the styleguide.</p>
     </div>
   </header>
 
@@ -74,7 +74,7 @@
       :aria-current="section === 'settings' ? 'page' : null"
       @click.prevent="go('/settings/')"
     >
-      Email (SMTP)
+      Settings
     </a>
     <a
       href="/version/"

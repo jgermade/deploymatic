@@ -37,6 +37,20 @@ export function roleBadgeClass(role) {
   }
 }
 
+// Whole units only: 28800 → "8 hours", 5400 → "90 minutes".
+export function fmtDuration(secs) {
+  const units = [
+    [86400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+    [1, "second"],
+  ];
+  // One day reads better as "24 hours" next to the other hour choices.
+  const [size, name] = units.find(([u]) => secs % u === 0 && (u !== 86400 || secs > u));
+  const n = secs / size;
+  return `${n} ${name}${n === 1 ? "" : "s"}`;
+}
+
 // "2 min ago" style label used in tables; pair it with fmtTime() as a title.
 export function relTime(secs) {
   if (!secs) return "—";

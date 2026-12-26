@@ -434,6 +434,10 @@ fn with_role(
 /// (`<sha256 hex>:<expires_at>`). Removed when initial setup completes.
 pub const SETUP_TOKEN_SETTING: &str = "setup_token";
 
+/// `admin_settings` key holding the admin session lifetime chosen in the panel, in
+/// seconds. Absent while `admin.session_ttl_secs` from the config applies.
+pub const SESSION_TTL_SETTING: &str = "session_ttl_secs";
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -901,6 +905,39 @@ impl Store {
             "DELETE FROM admin_sessions WHERE token_hash = ?1",
             params![token_hash],
         )?;
+        Ok(())
+    }
+
+    /// Stores the chosen session lifetime (`None` forgets it, so the configured
+    /// `configured_secs` applies) and shortens sessions that would outlive it.
+    /// Sessions are never extended.
+    pub fn set_admin_session_ttl(
+        &self,
+        chosen_secs: Option<u32>,
+        configured_secs: i64,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(secs) = chosen_secs {
+            tx.execute(
+                "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) \
+                 VALUES (?1, ?2, ?3)",
+                params![SESSION_TTL_SETTING, secs.to_string(), now],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM admin_settings WHERE key = ?1",
+                params![SESSION_TTL_SETTING],
+            )?;
+        }
+        let ttl = chosen_secs.map_or(configured_secs, i64::from);
+        tx.execute(
+            "UPDATE admin_sessions SET expires_at = created_at + ?1 \
+             WHERE expires_at > created_at + ?1",
+            params![ttl],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
