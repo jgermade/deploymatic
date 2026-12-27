@@ -112,8 +112,9 @@ environments:
 
 In the panel, targets of the same environment run in the order they are listed: the first
 delivers the first fetch, and each of the others that one or another image added in the
-Fetches step. Its GitHub Actions trigger can also be limited to one workflow and to the
-repository's ID (the `job_workflow_ref` and `repository_id` claims).
+Fetches step. Its GitHub Actions trigger can also be limited to one workflow, and is to the
+repository's ID when a connected GitHub App lists it (the `job_workflow_ref` and
+`repository_id` claims).
 
 Every artifact is resolved and its signature checked before the first delivery. A delivery
 that fails stops the rest and fails the deploy; what already ran stays deployed. A rollback
