@@ -71,6 +71,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- toYaml $cfg }}
 {{- end }}
 
+{{/* Secret with the key of the stored credentials; empty when there is none. */}}
+{{- define "deploymatic.secretsKeyName" -}}
+{{- if .Values.secretsKey.existingSecret }}
+{{- .Values.secretsKey.existingSecret }}
+{{- else if .Values.secretsKey.create }}
+{{- printf "%s-secrets-key" (include "deploymatic.fullname" . | trunc 51 | trimSuffix "-") }}
+{{- end }}
+{{- end }}
+
 {{- define "deploymatic.automountToken" -}}
 {{- if or .Values.serviceAccount.automountToken (gt (len .Values.rbac.namespaces) 0) .Values.selfUpdate.enabled }}true{{ else }}false{{ end }}
 {{- end }}

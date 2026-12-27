@@ -396,6 +396,7 @@ async fn a_missing_token_fails_before_fetching() {
         project: "my-site".into(),
         branch: None,
         api_token_env: Some("DEPLOYMATIC_TEST_UNSET_CF_TOKEN".into()),
+        api_token_secret: None,
         api_token: None,
         timeout_secs: None,
     };

@@ -1,6 +1,7 @@
 use deploymatic_config::AdminRole;
 use deploymatic_store::{
-    AdminSession, Denial, NewDeploy, NextToken, SessionDevice, Status, Store, StoreError,
+    AdminSession, Denial, NewDeploy, NextToken, SETUP_TOKEN_SETTING, SealError, SecretsKey,
+    SessionDevice, Status, Store, StoreError,
 };
 use serde_json::json;
 
@@ -765,7 +766,7 @@ fn schema_v4_database_gains_passkey_detail_columns() {
              ALTER TABLE admin_passkeys DROP COLUMN last_used_device;
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'u', 'cred-old', 'Old key', '{}', 10);
-             DROP TABLE deploy_steps; PRAGMA user_version = 4;",
+             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 4;",
         )
         .expect("downgrade");
     }
@@ -801,7 +802,7 @@ fn v5_database_migrates_and_stores_secrets() {
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         conn.execute_batch(
-            "DROP TABLE managed_secrets; DROP TABLE deploy_steps; PRAGMA user_version = 5;",
+            "DROP TABLE managed_secrets; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 5;",
         )
         .expect("downgrade");
     }
@@ -889,7 +890,7 @@ fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
              );
              INSERT INTO ssh_keys VALUES ('prod', 'pub', '/keys/prod', 'SHA256:x', 1, 'ops@example.com');
              INSERT INTO managed_targets VALUES ('web', 'ssh', '{\"host\":\"h\"}', 'prod', 7, 'ops@example.com');
-             DROP TABLE deploy_steps; PRAGMA user_version = 6;",
+             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 6;",
         )
         .expect("downgrade");
     }
@@ -987,7 +988,7 @@ fn v7_database_keeps_users_and_passkeys() {
              INSERT INTO admin_sessions VALUES ('old', 'ops@example.com', 'csrf', 5, 99999999999);
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'uuid-ops', 'cred', 'Laptop', '{}', 10);
-             DROP TABLE deploy_steps; PRAGMA user_version = 7;",
+             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 7;",
         )
         .expect("downgrade");
     }
@@ -1044,7 +1045,7 @@ fn steps_are_recorded_in_order_and_added_to_a_v8_database() {
     drop(Store::open(&path).expect("create"));
     rusqlite::Connection::open(&path)
         .expect("open")
-        .execute_batch("DROP TABLE deploy_steps; PRAGMA user_version = 8;")
+        .execute_batch("DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 8;")
         .expect("downgrade");
     let store = Store::open(&path).expect("migrate");
 
@@ -1078,5 +1079,112 @@ fn steps_are_recorded_in_order_and_added_to_a_v8_database() {
         .collect();
     assert_eq!(seen, [("web", Some(true)), ("cdn", None)]);
     assert!(store.finish_step(id, "missing", true).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn secrets_key(byte: u8) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode([byte; 32])
+}
+
+/// Whether any of the database's files holds `text`.
+fn on_disk(path: &std::path::Path, text: &str) -> bool {
+    ["", "-wal"].iter().any(|suffix| {
+        let file = format!("{}{suffix}", path.display());
+        let bytes = std::fs::read(file).unwrap_or_default();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    })
+}
+
+#[test]
+fn stored_credentials_are_encrypted_with_the_key() {
+    let dir = std::env::temp_dir().join(format!("deploymatic-seal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("deploymatic.db");
+    let key = |text: String| Some(SecretsKey::parse(&text).expect("key"));
+    let check = |store: &Store| {
+        let secrets = store.managed_secret_values().expect("secrets");
+        assert_eq!(secrets["cloudflare"], "plain-cf-token");
+        let github = store.get_admin_setting("github").expect("get");
+        assert_eq!(github.as_deref(), Some("plain-app-key"));
+    };
+
+    // Without a key, as until now.
+    let mut store = Store::open(&path).expect("open");
+    assert_eq!(store.unlock(None).expect("unlock"), 0);
+    assert!(!store.encrypts_secrets());
+    store
+        .upsert_managed_secret("cloudflare", "plain-cf-token", 1, "a@example.com")
+        .expect("secret");
+    store
+        .set_admin_setting("github", "plain-app-key", 1)
+        .expect("setting");
+    store
+        .set_admin_setting(SETUP_TOKEN_SETTING, "hash:9", 1)
+        .expect("setting");
+    check(&store);
+    drop(store);
+    assert!(on_disk(&path, "plain-cf-token"));
+
+    // The first start with one encrypts what there is, and leaves no trace of it.
+    let mut store = Store::open(&path).expect("open");
+    assert_eq!(store.unlock(key(secrets_key(1))).expect("unlock"), 2);
+    assert!(store.encrypts_secrets());
+    check(&store);
+    store
+        .complete_initial_setup("owner@example.com", "plain-smtp-password", 2)
+        .expect("setup");
+    store
+        .set_admin_setting("gitlab", "plain-gitlab-token", 3)
+        .expect("setting");
+    for text in ["cf-token", "app-key", "smtp-password", "gitlab-token"] {
+        assert!(!on_disk(&path, &format!("plain-{text}")), "{text}");
+    }
+    let smtp = store.get_admin_setting("smtp").expect("get");
+    assert_eq!(smtp.as_deref(), Some("plain-smtp-password"));
+    drop(store);
+
+    // The command line has no key: it still writes setup tokens, and reads no credential.
+    let mut store = Store::open(&path).expect("open");
+    store
+        .set_admin_setting(SETUP_TOKEN_SETTING, "hash:10", 4)
+        .expect("setting");
+    assert!(matches!(
+        store.get_admin_setting("github"),
+        Err(StoreError::SecretsKeyMissing)
+    ));
+    assert!(store.managed_secret_values().is_err());
+    // The server does not start without the key, or with another one.
+    assert!(matches!(
+        store.unlock(None),
+        Err(StoreError::SecretsKeyMissing)
+    ));
+    assert!(matches!(
+        store.unlock(key(secrets_key(2))),
+        Err(StoreError::Sealed(_, SealError::Decrypt))
+    ));
+    assert!(!store.encrypts_secrets());
+
+    // A new key: everything is encrypted again, and the old one is no longer needed.
+    let both = format!("{}\n{}\n", secrets_key(2), secrets_key(1));
+    assert_eq!(store.unlock(key(both)).expect("unlock"), 4);
+    drop(store);
+    let mut store = Store::open(&path).expect("open");
+    assert_eq!(store.unlock(key(secrets_key(2))).expect("unlock"), 0);
+    check(&store);
+    let token = store.get_admin_setting(SETUP_TOKEN_SETTING).expect("get");
+    assert_eq!(token.as_deref(), Some("hash:10"));
+    drop(store);
+
+    // Values cannot be swapped inside the database.
+    let raw = rusqlite::Connection::open(&path).expect("open");
+    raw.execute_batch(
+        "UPDATE admin_settings SET value = (SELECT value FROM admin_settings WHERE key = 'smtp')
+         WHERE key = 'gitlab';",
+    )
+    .expect("swap");
+    let mut store = Store::open(&path).expect("open");
+    assert!(store.unlock(key(secrets_key(2))).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

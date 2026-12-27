@@ -351,6 +351,7 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                 project,
                 branch,
                 api_token_env,
+                api_token_secret: _,
                 api_token,
                 timeout_secs,
             } => {

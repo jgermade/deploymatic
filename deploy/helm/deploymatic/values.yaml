@@ -47,6 +47,18 @@ containerPort: 8080
 # releases/latest redirect). Owners see a notice in the admin panel.
 updateCheck: true
 
+# Key that encrypts the credentials saved in the admin panel (secrets, GitHub App key,
+# GitLab and registry tokens, SMTP password). The chart makes one, in the Secret
+# <fullname>-secrets-key, and keeps it on upgrade and uninstall. Back it up apart from the
+# volume: without it, those credentials have to be entered again.
+#
+# Tools that render the chart without the cluster (Argo CD, `helm template`) would make a
+# new key every time: with them, create the Secret yourself and set `existingSecret`.
+secretsKey:
+  create: true
+  # A Secret of yours with the key under `secrets.key` (`head -c 32 /dev/urandom | base64`).
+  existingSecret: ""
+
 # "Update" button in Admin -> Version. Owners confirm each update with a passkey; a
 # separate updater pod verifies the signature of the new chart and runs `helm upgrade`
 # with your values. If the new version does not start, the old one comes back with the

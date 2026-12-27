@@ -110,6 +110,10 @@ static ENV_VAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z").expect("static regex is valid")
 });
 
+/// Names of the secrets saved in the admin panel.
+static SECRET_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A[a-z0-9][a-z0-9_-]{0,47}\z").expect("static regex is valid"));
+
 static GITHUB_REPO_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}\z")
         .expect("static regex is valid")
@@ -832,6 +836,7 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             project,
             branch,
             api_token_env,
+            api_token_secret,
             api_token: _,
             timeout_secs,
         } => {
@@ -852,16 +857,24 @@ fn check_target(errors: &mut Errors, path: &str, target: &Target) {
             {
                 errors.push(format!("{path}.branch"), "must be a branch name");
             }
-            match api_token_env {
-                None => errors.push(
+            match (api_token_env, api_token_secret) {
+                (None, None) => errors.push(
                     format!("{path}.api_token_env"),
-                    "is required: the environment variable holding the Cloudflare API token",
+                    "is required, or api_token_secret: where the Cloudflare API token is",
                 ),
-                Some(var) if !ENV_VAR_RE.is_match(var) => errors.push(
+                (Some(_), Some(_)) => errors.push(
+                    format!("{path}.api_token_secret"),
+                    "cannot be combined with api_token_env",
+                ),
+                (Some(var), None) if !ENV_VAR_RE.is_match(var) => errors.push(
                     format!("{path}.api_token_env"),
                     "must be a valid environment variable name",
                 ),
-                Some(_) => {}
+                (None, Some(name)) if !SECRET_NAME_RE.is_match(name) => errors.push(
+                    format!("{path}.api_token_secret"),
+                    "must be the name of a secret: 1-48 lowercase letters, digits, '-' or '_'",
+                ),
+                _ => {}
             }
             if let Some(secs) = timeout_secs
                 && (*secs == 0 || *secs > 3600)

@@ -23,6 +23,7 @@
 
   // Secrets: names and usage only; a value is typed once and never shown.
   let secrets = [];
+  let encrypted = true;
   let secretName = "";
   let secretValue = "";
   let secretReplacing = false;
@@ -36,7 +37,9 @@
     }
     if (isOwner) {
       try {
-        secrets = (await apiGet("/api/admin/secrets")).secrets || [];
+        const stored = await apiGet("/api/admin/secrets");
+        secrets = stored.secrets || [];
+        encrypted = stored.encrypted !== false;
       } catch (e) {
         notify("err", e.message);
       }
@@ -177,7 +180,7 @@
     <div>
       <h1>Keys</h1>
       <p class="lede">
-        SSH keypairs for SSH targets, and secrets that deploys use: access tokens for fetches and signing secrets for webhooks.
+        SSH keypairs for SSH targets, and secrets that deploys use: access tokens for fetches, signing secrets for webhooks and the Cloudflare API token.
       </p>
     </div>
   </header>
@@ -253,6 +256,11 @@
     </ul>
     <div class="empty-state" :else>No secrets yet. Values are stored on the DeployMatic host and are never shown again once saved.</div>
   </div>
+  <p class="field-hint" :if="encrypted">Encrypted in the database. The key is kept outside it.</p>
+  <p class="field-hint" :else>
+    Stored unencrypted: this server has no secrets key.
+    <a href="https://github.com/jgermade/deploymatic#encrypted-credentials" target="_blank" rel="noopener">How to add one</a>
+  </p>
 </main>
 
 <!-- New secret / replace a secret's value -->

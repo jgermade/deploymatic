@@ -132,6 +132,29 @@ envFrom:
 Or keep the whole configuration in a Secret (key `deploymatic.yaml`) with
 `existingConfigSecret`.
 
+## Encrypted credentials
+
+What is saved in the admin panel (secrets, the GitHub App's key, GitLab and registry
+tokens, the SMTP password) is encrypted in the database with a key the chart makes in the
+Secret `<fullname>-secrets-key`. A copy of the volume does not give those credentials away
+without that Secret. SSH keys made in the panel are files on the volume and are not
+encrypted.
+
+Back the key up, apart from the volume. If it is lost, the credentials have to be entered
+again:
+
+```bash
+kubectl get secret -n deploymatic deploymatic-secrets-key -o jsonpath='{.data.secrets\.key}' | base64 -d
+```
+
+- Kubernetes itself does not encrypt Secrets unless it is told to; in k3s, with
+  `--secrets-encryption` (`k3s secrets-encrypt status` tells).
+- Argo CD and other tools that render the chart without the cluster would make a new key on
+  every sync, and DeployMatic would refuse to start with it: create the Secret yourself and
+  set `secretsKey.existingSecret`.
+- To change the key, put the new one in the first line of `secrets.key`, leave the old one
+  in the second and restart the pod. Once it has started, remove the second line.
+
 ## Values
 
 | Key | Default | Description |
@@ -143,6 +166,8 @@ Or keep the whole configuration in a Secret (key `deploymatic.yaml`) with
 | `existingConfigSecret` | `""` | Secret with `deploymatic.yaml`, instead of `config`. |
 | `containerPort` | `8080` | Port the server listens on. |
 | `updateCheck` | `true` | Check GitHub for newer releases (notice in the admin panel). |
+| `secretsKey.create` | `true` | Makes the key that encrypts the credentials saved in the panel. |
+| `secretsKey.existingSecret` | `""` | Uses the key `secrets.key` of this Secret instead. |
 | `selfUpdate.enabled` | `false` | Update button in the panel; see [above](#updating-from-the-panel). |
 | `selfUpdate.chart` | `ghcr.io/jgermade/charts/deploymatic` | Chart repository, or a mirror of it; the signature must be the same. |
 | `selfUpdate.env`, `selfUpdate.resources` | empty | Extra environment (e.g. `HTTPS_PROXY`) and resources of the updater. |

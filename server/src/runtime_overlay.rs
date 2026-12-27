@@ -48,6 +48,17 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
         HashMap::new()
     });
 
+    for target in config_targets_mut(&mut cfg) {
+        if let Target::CloudflarePages {
+            api_token_secret: Some(name),
+            api_token,
+            ..
+        } = target
+        {
+            *api_token = Some(secret_ref(name, &secrets));
+        }
+    }
+
     // 3. Managed targets lookup map (including optional SSH private key paths).
     let (targets, target_ssh_keys) = load_managed_targets(store, &secrets);
 
@@ -101,6 +112,34 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
         ssh_identities,
         fetches,
     }
+}
+
+fn config_targets_mut(cfg: &mut Config) -> impl Iterator<Item = &mut Target> {
+    cfg.projects
+        .values_mut()
+        .flat_map(|p| p.environments.values_mut())
+        .flat_map(|e| {
+            std::iter::once(&mut e.target).chain(e.then.iter_mut().map(|s| &mut s.target))
+        })
+}
+
+/// Names of the stored secrets the YAML configuration uses, with the environment that does.
+pub(crate) fn config_secrets(cfg: &Config) -> Vec<(String, String)> {
+    let mut used = Vec::new();
+    for (project, p) in &cfg.projects {
+        for (environment, e) in &p.environments {
+            for target in e.targets() {
+                if let Target::CloudflarePages {
+                    api_token_secret: Some(name),
+                    ..
+                } = target
+                {
+                    used.push((name.clone(), format!("{project}/{environment}")));
+                }
+            }
+        }
+    }
+    used
 }
 
 /// A reference to the stored secret `name`, with its value when it exists.
@@ -1108,6 +1147,48 @@ projects:
             FetchHeaderValue::Secret(s) => assert!(s.resolve().is_err()),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_configuration_file_can_use_a_stored_secret() {
+        let yaml = r#"
+server: {listen: 127.0.0.1:1, database: /tmp/x.db, cosign_binary: /usr/bin/cosign}
+issuers: {github: {url: "https://token.actions.githubusercontent.com"}}
+projects:
+  app:
+    artifact:
+      image: ghcr.io/o/app
+      version_pattern: '^v\d+$'
+      cosign: {identity: https://x.example/i, issuer: https://token.actions.githubusercontent.com}
+    environments:
+      prod:
+        allow:
+          - {issuer: github, audience: a, claims: {sub: s}}
+        target: {type: script, command: [/bin/true]}
+        then:
+          - name: web
+            target: {type: cloudflare_pages, account_id: 0123456789abcdef0123456789abcdef, project: site, api_token_secret: cf}
+"#;
+        let base = Config::from_yaml(yaml).expect("config");
+        assert_eq!(
+            config_secrets(&base),
+            [("cf".to_owned(), "app/prod".to_owned())]
+        );
+        let store = Store::open_in_memory().expect("store");
+        let token = || {
+            let mut cfg = build_effective_config(&base, &store).config;
+            let found = config_targets_mut(&mut cfg).find_map(|t| match t {
+                Target::CloudflarePages { api_token, .. } => api_token.clone(),
+                _ => None,
+            });
+            found.expect("reference")
+        };
+        // Not saved yet: the deploy will fail and say which one is missing.
+        assert!(token().resolve().is_err());
+        store
+            .upsert_managed_secret("cf", "tok", 1, "a@example.com")
+            .expect("save");
+        assert_eq!(token().resolve(), Ok("tok"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod notify;
 mod pipeline;
 mod ratelimit;
 mod runtime_overlay;
+pub mod secrets_key;
 pub mod selfupdate;
 pub mod setup;
 pub mod version;

@@ -20,6 +20,7 @@ aws-config = { version = "1", default-features = false, features = ["default-htt
 aws-sdk-cloudfront = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 axum = "0.8"
+aes-gcm = "0.11"
 base64 = "0.22"
 flate2 = "1"
 hex = "0.4"
