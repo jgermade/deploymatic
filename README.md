@@ -88,6 +88,47 @@ and `/bin`, not `PATH`.
   an existing release keeping the values it was installed with (without it, only
   `values_files` and the chart's defaults apply) and never installs a new one.
 
+### Several deliveries in one deploy
+
+`then` lists what follows an environment's `target`, in order, each with its own artifact
+if it has one (YAML only: the panel does not offer it):
+
+```yaml
+artifact:
+  image: ghcr.io/owner/app
+  tag: '{{version_number}}' # image tag of version v1.2.3: 1.2.3 (default: {{version}})
+environments:
+  production:
+    allow_github_deployments:
+      - creators: ['github-actions[bot]']
+    target: { type: helm, … } # the API
+    then:
+      - name: frontend
+        artifact:
+          image: ghcr.io/owner/app-web # same version; signed by the project's identity
+        target: { type: cloudflare_pages, … }
+```
+
+Every artifact is resolved and its signature checked before the first delivery. A delivery
+that fails stops the rest and fails the deploy; what already ran stays deployed. A rollback
+from the panel repeats the digests of all of them.
+
+## GitHub Deployments
+
+A project with `github_repo` and `allow_github_deployments` deploys when a
+[deployment](https://docs.github.com/en/rest/deployments/deployments) is created in that
+repository for the environment (its `ref` is the version), and reports to it: queued, in
+progress, and success or failure. It takes a GitHub App with the `deployment` event and
+`deployments: write`: the one connected in the panel (Integrations), installed on the
+repository's owner, or `github:` in YAML, which wins.
+
+Deploys started in any other way create a deployment of their own to report to. DeployMatic
+ignores the event of those, so they do not deploy twice.
+
+Whoever may create deployments in the repository can ask for any version that
+`version_pattern` accepts and that is signed, older ones included. `creators` narrows it:
+`github-actions[bot]` is any of its workflows with `deployments: write`.
+
 ## Install
 
 ```bash

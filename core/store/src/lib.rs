@@ -14,7 +14,7 @@ use serde::Serialize;
 
 pub use sessions::{AdminSession, NextToken, SessionDevice};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -218,6 +218,18 @@ CREATE INDEX admin_sessions_ends ON admin_sessions (ends_at);
 CREATE INDEX admin_sessions_prev ON admin_sessions (prev_token_hash);
 ";
 
+/// Deliveries after a deploy's main target (`environments.*.then`).
+const SCHEMA_V9: &str = "
+CREATE TABLE deploy_steps (
+    deploy_id INTEGER NOT NULL REFERENCES deploys (id) ON DELETE CASCADE,
+    position  INTEGER NOT NULL,
+    name      TEXT    NOT NULL,
+    digest    TEXT    NOT NULL,
+    succeeded INTEGER,
+    PRIMARY KEY (deploy_id, position)
+);
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -346,6 +358,15 @@ pub struct DenialRecord {
     pub environment: String,
     pub version: Option<String>,
     pub reason: String,
+}
+
+/// A delivery that follows a deploy's main target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepRecord {
+    pub name: String,
+    pub digest: String,
+    /// `None` while it has not run (also when an earlier delivery failed).
+    pub succeeded: Option<bool>,
 }
 
 /// A registered WebAuthn passkey belonging to an admin.
@@ -500,45 +521,50 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             4 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             5 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             6 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             7 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            8 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -615,6 +641,50 @@ impl Store {
             return Err(StoreError::NotFound(id));
         }
         Ok(())
+    }
+
+    /// Records the steps of a deploy (name and pinned digest), in order.
+    pub fn set_steps(&self, id: i64, steps: &[(String, String)]) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (position, (name, digest)) in (1_i64..).zip(steps) {
+            tx.execute(
+                "INSERT INTO deploy_steps (deploy_id, position, name, digest) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, position, name, digest],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records how a step ended.
+    pub fn finish_step(&self, id: i64, name: &str, succeeded: bool) -> Result<(), StoreError> {
+        let changed = self.conn().execute(
+            "UPDATE deploy_steps SET succeeded = ?3 WHERE deploy_id = ?1 AND name = ?2",
+            params![id, name, succeeded],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    /// The steps of a deploy, in order.
+    pub fn steps(&self, id: i64) -> Result<Vec<StepRecord>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT name, digest, succeeded FROM deploy_steps \
+             WHERE deploy_id = ?1 ORDER BY position",
+        )?;
+        let rows = stmt.query_map(params![id], |r| {
+            Ok(StepRecord {
+                name: r.get(0)?,
+                digest: r.get(1)?,
+                succeeded: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Marks a deploy as finished: succeeded if `error` is `None`, failed otherwise.

@@ -878,12 +878,21 @@ async fn deploy_detail_get<B: Backends>(
         }
     };
 
+    let steps = match app.with_store(move |s| s.steps(id)).await {
+        Ok(steps) => steps,
+        Err(e) => {
+            tracing::error!(error = %e, deploy_id = id, "cannot load deploy steps");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+
     let can_operate = matches!(auth.role, AdminRole::Owner | AdminRole::Admin);
     let can_cancel = can_operate && deploy.status == Status::Queued;
     let can_rollback = can_operate && deploy.status == Status::Succeeded && deploy.digest.is_some();
 
     json_ok(json!({
         "deploy": DeployDto::from(&deploy),
+        "steps": steps,
         "can_cancel": can_cancel,
         "can_rollback": can_rollback,
     }))
@@ -1125,6 +1134,7 @@ async fn deploy_rollback<B: Backends>(
                 ..Default::default()
             },
             pinned_digest: Some(digest),
+            rollback_of: Some(source_id),
             github_deployment_id: None,
         },
     ));
@@ -1294,6 +1304,7 @@ async fn deploy_dispatch<B: Backends>(
             actor: admin_email,
             trigger,
             pinned_digest: None,
+            rollback_of: None,
             github_deployment_id: None,
         },
     ));

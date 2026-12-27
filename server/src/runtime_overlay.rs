@@ -679,6 +679,7 @@ fn convert_managed_project(
                 github_environment: None,
                 allow_github_deployments: gh_rules.clone(),
                 target,
+                then: Vec::new(),
             },
         );
     }
@@ -692,6 +693,7 @@ fn convert_managed_project(
         Project {
             artifact: Artifact {
                 image,
+                tag: None,
                 version_pattern,
                 cosign: CosignIdentity {
                     identity: cosign_identity,

@@ -765,7 +765,7 @@ fn schema_v4_database_gains_passkey_detail_columns() {
              ALTER TABLE admin_passkeys DROP COLUMN last_used_device;
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'u', 'cred-old', 'Old key', '{}', 10);
-             PRAGMA user_version = 4;",
+             DROP TABLE deploy_steps; PRAGMA user_version = 4;",
         )
         .expect("downgrade");
     }
@@ -800,8 +800,10 @@ fn v5_database_migrates_and_stores_secrets() {
     drop(Store::open(&path).expect("create"));
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
-        conn.execute_batch("DROP TABLE managed_secrets; PRAGMA user_version = 5;")
-            .expect("downgrade");
+        conn.execute_batch(
+            "DROP TABLE managed_secrets; DROP TABLE deploy_steps; PRAGMA user_version = 5;",
+        )
+        .expect("downgrade");
     }
 
     let store = Store::open(&path).expect("migrate");
@@ -887,7 +889,7 @@ fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
              );
              INSERT INTO ssh_keys VALUES ('prod', 'pub', '/keys/prod', 'SHA256:x', 1, 'ops@example.com');
              INSERT INTO managed_targets VALUES ('web', 'ssh', '{\"host\":\"h\"}', 'prod', 7, 'ops@example.com');
-             PRAGMA user_version = 6;",
+             DROP TABLE deploy_steps; PRAGMA user_version = 6;",
         )
         .expect("downgrade");
     }
@@ -985,7 +987,7 @@ fn v7_database_keeps_users_and_passkeys() {
              INSERT INTO admin_sessions VALUES ('old', 'ops@example.com', 'csrf', 5, 99999999999);
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'uuid-ops', 'cred', 'Laptop', '{}', 10);
-             PRAGMA user_version = 7;",
+             DROP TABLE deploy_steps; PRAGMA user_version = 7;",
         )
         .expect("downgrade");
     }
@@ -1030,5 +1032,51 @@ fn v7_database_keeps_users_and_passkeys() {
         .expect("add");
     assert!(user_id(&store, "new@example.com") > dev);
     drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn steps_are_recorded_in_order_and_added_to_a_v8_database() {
+    let dir = std::env::temp_dir().join(format!("deploymatic-store-v8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deploymatic.db");
+    drop(Store::open(&path).expect("create"));
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute_batch("DROP TABLE deploy_steps; PRAGMA user_version = 8;")
+        .expect("downgrade");
+    let store = Store::open(&path).expect("migrate");
+
+    let claims = serde_json::json!({});
+    let id = store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "prod",
+            version: "v1",
+            issuer: "test",
+            subject: None,
+            claims: &claims,
+            requested_at: 1,
+        })
+        .expect("deploy");
+    assert!(store.steps(id).expect("steps").is_empty());
+    store
+        .set_steps(
+            id,
+            &[
+                ("web".into(), "sha256:a".into()),
+                ("cdn".into(), "sha256:b".into()),
+            ],
+        )
+        .expect("set");
+    store.finish_step(id, "web", true).expect("finish");
+    let steps = store.steps(id).expect("steps");
+    let seen: Vec<_> = steps
+        .iter()
+        .map(|s| (s.name.as_str(), s.succeeded))
+        .collect();
+    assert_eq!(seen, [("web", Some(true)), ("cdn", None)]);
+    assert!(store.finish_step(id, "missing", true).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

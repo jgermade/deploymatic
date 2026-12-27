@@ -191,7 +191,8 @@ async fn run(path: &Path) -> Result<(), String> {
         .projects
         .values()
         .flat_map(|p| p.environments.values())
-        .any(|e| matches!(e.target, Target::S3 { .. }));
+        .flat_map(|e| e.targets())
+        .any(|t| matches!(t, Target::S3 { .. }));
     let object_store = if has_s3 {
         Some(AwsObjectStore::from_env().await)
     } else {

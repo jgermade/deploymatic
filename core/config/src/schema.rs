@@ -355,6 +355,10 @@ fn default_manual_dispatch() -> Option<AdminRole> {
 pub struct Artifact {
     /// OCI repository, without tag or digest (e.g. `ghcr.io/owner/app`).
     pub image: String,
+    /// Image tag of a version: `{{version}}` (the default) or a tag built from it or from
+    /// `{{version_number}}` (the version without its leading `v`).
+    #[serde(default)]
+    pub tag: Option<String>,
     pub version_pattern: VersionPattern,
     pub cosign: CosignIdentity,
 }
@@ -372,7 +376,9 @@ pub struct CosignIdentity {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
-    /// A request is authorized if it matches at least one rule.
+    /// An OIDC request is authorized if it matches at least one rule. May be empty
+    /// only when `allow_github_deployments` has rules.
+    #[serde(default)]
     pub allow: Vec<AllowRule>,
     /// Optional GitHub environment name override (defaults to this environment's name).
     #[serde(default)]
@@ -382,6 +388,43 @@ pub struct Environment {
     #[serde(default)]
     pub allow_github_deployments: Vec<GitHubDeploymentRule>,
     pub target: Target,
+    /// Deliveries that follow `target` in the same deploy, in order. Every artifact is
+    /// verified before the first one runs, and one that fails stops the rest.
+    #[serde(default)]
+    pub then: Vec<Step>,
+}
+
+impl Environment {
+    /// `target` and the targets of the steps after it.
+    pub fn targets(&self) -> impl Iterator<Item = &Target> {
+        std::iter::once(&self.target).chain(self.then.iter().map(|s| &s.target))
+    }
+}
+
+/// A delivery that runs after an environment's `target`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// Shown in the panel and in errors; unique in its environment.
+    pub name: Name,
+    /// What it delivers, at the deploy's version. Unset: the project's artifact.
+    #[serde(default)]
+    pub artifact: Option<StepArtifact>,
+    pub target: Target,
+}
+
+/// The artifact of a [`Step`]. The project's `version_pattern` applies to it too.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepArtifact {
+    /// OCI repository, without tag or digest.
+    pub image: String,
+    /// As [`Artifact::tag`]; unset, the same as the project's.
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Unset: signed by the same identity as the project's artifact.
+    #[serde(default)]
+    pub cosign: Option<CosignIdentity>,
 }
 
 /// One authorization rule for GitHub `deployment` webhook events.

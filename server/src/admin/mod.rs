@@ -15,7 +15,8 @@ mod ui;
 mod update_api;
 
 pub(crate) use config_api::{
-    github_release_api_auth, lookup_custom_webhook_secret, ui_channels_from_setting,
+    github_deployment_reporter, github_release_api_auth, lookup_custom_webhook_secret,
+    ui_channels_from_setting,
 };
 
 use std::collections::BTreeSet;
@@ -1465,6 +1466,7 @@ async fn rollback_deploy<B: Backends>(
                 ..Default::default()
             },
             pinned_digest: Some(digest),
+            rollback_of: Some(source_id),
             github_deployment_id: None,
         },
     ));
