@@ -37,8 +37,8 @@ pub fn router<B: Backends>(app: Arc<App<B>>) -> Router {
             "/v1/projects/{project}/environments/{environment}",
             get(get_environment::<B>),
         );
-    if app.admin.is_some() {
-        r = r.merge(crate::admin::router::<B>());
+    if let Some(admin) = &app.admin {
+        r = r.merge(crate::admin::router::<B>(admin));
     }
     r.layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .route(

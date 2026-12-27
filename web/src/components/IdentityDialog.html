@@ -1,0 +1,152 @@
+<script :setup>
+  const [{ store, apiPost, confirmWithPasskey, settleIdentity }, { startSheetDrag }] = await $importAll([
+    "../lib/api.js",
+    "../lib/sheet.js",
+  ]);
+
+  const CODE_LEN = 6;
+  const SLOTS = Array.from({ length: CODE_LEN }, (_, i) => i);
+
+  // Address the code went to; empty until one is sent.
+  let sentTo = "";
+  let code = "";
+  let busy = "";
+  let errorMsg = "";
+  let otpFocused = false;
+
+  $: ways = store.identityWays;
+  $: hasPasskey = ways.includes("passkey");
+  $: slots = SLOTS.map((i) => code[i] || "");
+
+  const reset = () => {
+    sentTo = "";
+    code = "";
+    busy = "";
+    errorMsg = "";
+  };
+  const close = (token) => {
+    settleIdentity(token);
+    reset();
+  };
+
+  const usePasskey = async () => {
+    const asked = store.identity;
+    busy = "passkey";
+    errorMsg = "";
+    try {
+      const token = await confirmWithPasskey();
+      if (store.identity === asked) close(token);
+    } catch (e) {
+      if (store.identity !== asked) return;
+      errorMsg = e.name === "NotAllowedError" ? "No passkey was used. Try again, or use an email code." : e.message;
+      busy = "";
+    }
+  };
+
+  const sendCode = async () => {
+    const asked = store.identity;
+    busy = "send";
+    errorMsg = "";
+    try {
+      const res = await apiPost("/api/admin/confirm/email/start");
+      if (store.identity !== asked) return;
+      sentTo = res.email;
+      code = "";
+      window.setTimeout(() => document.getElementById("identity-code")?.focus(), 0);
+    } catch (e) {
+      if (store.identity === asked) errorMsg = e.message;
+    }
+    if (store.identity === asked) busy = "";
+  };
+
+  const verifyCode = async () => {
+    if (busy || code.length !== CODE_LEN) return;
+    const asked = store.identity;
+    busy = "verify";
+    errorMsg = "";
+    try {
+      const { token } = await apiPost("/api/admin/confirm/email/finish", { code });
+      if (store.identity === asked) close(token);
+    } catch (e) {
+      if (store.identity !== asked) return;
+      errorMsg = e.message;
+      code = "";
+      busy = "";
+      window.setTimeout(() => document.getElementById("identity-code")?.focus(), 0);
+    }
+  };
+
+  // Digits only; a full code submits itself.
+  const onCodeInput = (ev) => {
+    const clean = ev.target.value.replace(/\D/g, "").slice(0, CODE_LEN);
+    ev.target.value = clean;
+    code = clean;
+    if (clean.length === CODE_LEN) verifyCode();
+  };
+
+  const onCancel = (ev) => {
+    ev.preventDefault();
+    close(null);
+  };
+  const onBackdrop = (ev) => {
+    if (ev.target === ev.currentTarget) close(null);
+  };
+  const onDrag = (ev) => startSheetDrag(ev, () => close(null));
+</script>
+
+<dialog
+  id="identity-dialog"
+  class="modal-dialog confirm-dialog"
+  aria-labelledby="identity-title"
+  aria-describedby="identity-body"
+  @cancel="onCancel"
+  @click="onBackdrop"
+>
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onDrag"><span class="sheet-handle"></span></div>
+  <div class="confirm-content">
+    <h2 id="identity-title">Confirm it's you</h2>
+    <p id="identity-body" class="muted">
+      <span :if="sentTo">Enter the {{ CODE_LEN }}-digit code sent to <strong>{{ sentTo }}</strong>.</span>
+      <span :elseif="hasPasskey">This change needs your passkey, or a code sent to your email.</span>
+      <span :else>This change needs a code sent to your email.</span>
+    </p>
+    <form :if="sentTo" id="identity-form" @submit.prevent="verifyCode">
+      <label for="identity-code" class="visually-hidden">{{ CODE_LEN }}-digit code</label>
+      <div :class="'otp' + (busy === 'verify' ? ' verifying' : '') + (otpFocused ? ' focused' : '')">
+        <input
+          id="identity-code"
+          class="otp-input"
+          type="text"
+          required
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          :maxlength="CODE_LEN"
+          :disabled="busy !== ''"
+          :value="code"
+          @input="onCodeInput"
+          @focus="otpFocused = true"
+          @blur="otpFocused = false"
+        />
+        <span
+          :each="(d, i) in slots"
+          :class="'otp-slot' + (d ? ' filled' : '') + (i === code.length || (i === slots.length - 1 && code.length === slots.length) ? ' current' : '')"
+          aria-hidden="true"
+        ><span class="otp-digit" :if="d">{{ d }}</span></span>
+      </div>
+      <button type="button" class="link" :disabled="busy !== ''" @click="sendCode">Send a new code</button>
+    </form>
+    <div class="flash err flash-below" role="alert" :if="errorMsg">{{ errorMsg }}</div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="btn secondary" @click="close(null)">Cancel</button>
+    <button :if="!sentTo" type="button" :class="hasPasskey ? 'btn secondary' : 'btn'" :disabled="busy !== ''" @click="sendCode">
+      {{ busy === "send" ? "Sending…" : "Email me a code" }}
+    </button>
+    <button :if="hasPasskey && !sentTo" type="button" class="btn" :disabled="busy !== ''" @click="usePasskey">
+      {{ busy === "passkey" ? "Waiting…" : "Use passkey" }}
+    </button>
+    <button :if="sentTo" type="submit" form="identity-form" class="btn" :disabled="busy !== '' || code.length !== CODE_LEN">
+      {{ busy === "verify" ? "Checking…" : "Confirm" }}
+    </button>
+  </div>
+</dialog>

@@ -6,6 +6,13 @@ all-features = true
 [advisories]
 # Fail on any vulnerability, unmaintained or unsound advisory.
 yanked = "deny"
+# Both leak a private key through timing while it signs or decrypts. They come with passgate,
+# which only verifies signatures with public keys (device-bound sessions): the server holds no
+# RSA or ECDSA private key of these crates. Remove when passgate moves to rsa 0.10 / p256 0.14.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9: only public-key verification, in passgate" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5: only public-key verification, in passgate" },
+]
 
 [licenses]
 allow = ["MIT", "MIT-0", "Apache-2.0", "BSD-3-Clause", "0BSD", "ISC", "Zlib", "Unicode-3.0", "CDLA-Permissive-2.0", "MPL-2.0"]
