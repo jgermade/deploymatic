@@ -15,7 +15,9 @@ use deploymatic::{
     App, Backends, HttpNotifier, Job, NoopMailer, NoopReporter, TargetRunner, hmac_sha256_hex,
     router,
 };
-use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, Resolver, SignatureVerifier,
+};
 use deploymatic_config::{Config, Target};
 use deploymatic_oidc::{JwksFetcher, OidcError};
 use deploymatic_store::Store;
@@ -100,7 +102,12 @@ impl JwksFetcher for Fetcher {
 
 struct FakeResolver;
 impl Resolver for FakeResolver {
-    async fn resolve(&self, _image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        _image: &str,
+        tag: &str,
+        _: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
         Digest::parse(&format!("sha256:{:0>64}", digits))
     }
@@ -113,6 +120,7 @@ impl SignatureVerifier for FakeVerifier {
         image: &str,
         digest: &Digest,
         _identity: &CosignIdentity,
+        _: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         if digest.as_str().ends_with("666") {
             return Err(ArtifactError::Verification {

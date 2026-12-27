@@ -45,6 +45,7 @@ pub trait ArtifactSource: Send + Sync {
         &self,
         image: &str,
         digest: &str,
+        job: &RegistryCredentials,
     ) -> impl Future<Output = Result<Vec<ArtifactFile>, String>> + Send;
 }
 
@@ -148,7 +149,12 @@ pub struct Object<'a> {
 pub struct Unavailable;
 
 impl ArtifactSource for Unavailable {
-    async fn files(&self, _image: &str, _digest: &str) -> Result<Vec<ArtifactFile>, String> {
+    async fn files(
+        &self,
+        _image: &str,
+        _digest: &str,
+        _job: &RegistryCredentials,
+    ) -> Result<Vec<ArtifactFile>, String> {
         Err("s3 target is not available".into())
     }
 }
@@ -332,7 +338,11 @@ pub(crate) async fn prepare_files<A: ArtifactSource>(
                 .await?
                 .files
         }
-        None => source.files(&job.image, &job.digest).await?,
+        None => {
+            source
+                .files(&job.image, &job.digest, &job.registries)
+                .await?
+        }
     };
     if job.transforms.is_empty() {
         return Ok(raw_files);
@@ -497,12 +507,17 @@ impl tokio::io::AsyncWrite for CappedBuffer {
 }
 
 impl ArtifactSource for OciArtifactSource {
-    async fn files(&self, image: &str, digest: &str) -> Result<Vec<ArtifactFile>, String> {
+    async fn files(
+        &self,
+        image: &str,
+        digest: &str,
+        job: &RegistryCredentials,
+    ) -> Result<Vec<ArtifactFile>, String> {
         let (registry, repository) = image
             .split_once('/')
             .ok_or_else(|| format!("invalid image {image:?}"))?;
         let reference = Reference::with_digest(registry.into(), repository.into(), digest.into());
-        let auth = self.credentials.auth_for_registry(registry);
+        let auth = self.credentials.with(job).auth_for_registry(registry);
 
         // The client checks the manifest body against `digest`.
         let (manifest, manifest_digest) = self

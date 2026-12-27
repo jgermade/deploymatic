@@ -10,7 +10,11 @@ use deploymatic_artifact::{OciResolver, Resolver};
 async fn ghcr_anonymous_tag_resolution() {
     let resolver = OciResolver::new();
     let digest = resolver
-        .resolve("ghcr.io/linuxcontainers/alpine", "latest")
+        .resolve(
+            "ghcr.io/linuxcontainers/alpine",
+            "latest",
+            &Default::default(),
+        )
         .await
         .expect("resolve public ghcr.io tag");
     assert!(

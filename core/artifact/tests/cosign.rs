@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deploymatic_artifact::{
-    ArtifactError, CosignIdentity, CosignVerifier, Digest, SignatureVerifier,
+    ArtifactError, CosignIdentity, CosignVerifier, Digest, RegistryCredentials, SignatureVerifier,
 };
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -56,7 +56,12 @@ async fn successful_verification_passes_exact_argv() {
     let binary = fake_cosign("ok", 0, 0);
     let verifier = CosignVerifier::new(binary.clone(), Duration::from_secs(10));
     verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect("verified");
 
@@ -84,7 +89,12 @@ async fn environment_is_scrubbed() {
     let binary = fake_cosign("env", 0, 0);
     let verifier = CosignVerifier::new(binary.clone(), Duration::from_secs(10));
     verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect("verified");
     let env = recorded(&binary, "env");
@@ -99,7 +109,12 @@ async fn failed_verification_is_an_error_with_stderr() {
     let binary = fake_cosign("fail", 1, 0);
     let verifier = CosignVerifier::new(binary, Duration::from_secs(10));
     let err = verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect_err("unsigned");
     match err {
@@ -117,7 +132,12 @@ async fn slow_verification_times_out() {
     let binary = fake_cosign("slow", 0, 5);
     let verifier = CosignVerifier::new(binary, Duration::from_millis(200));
     let err = verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect_err("timeout");
     assert!(err.to_string().contains("timed out"), "{err}");
@@ -128,7 +148,12 @@ async fn missing_binary_is_an_error() {
     let verifier =
         CosignVerifier::new(PathBuf::from("/nonexistent/cosign"), Duration::from_secs(1));
     let err = verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect_err("missing");
     assert!(matches!(err, ArtifactError::Verification { .. }), "{err}");
@@ -139,7 +164,6 @@ async fn private_registry_passes_ephemeral_docker_config_and_cleans_up() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
 
-    use deploymatic_artifact::RegistryCredentials;
     use deploymatic_config::RegistryAuthConfig;
 
     let _guard = SCRIPT_LOCK.lock().await;
@@ -186,7 +210,12 @@ async fn private_registry_passes_ephemeral_docker_config_and_cleans_up() {
 
     let verifier = CosignVerifier::with_credentials(binary, Duration::from_secs(10), creds);
     verifier
-        .verify("ghcr.io/owner/app", &digest(), &identity())
+        .verify(
+            "ghcr.io/owner/app",
+            &digest(),
+            &identity(),
+            &RegistryCredentials::default(),
+        )
         .await
         .expect("verified");
 

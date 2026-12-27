@@ -945,7 +945,11 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
 
     // GitHub also announces the deployments DeployMatic creates to report deploys that
     // something else started: taking one as a request would deploy the same thing again.
-    if payload.deployment.payload.get("deploymatic_id").is_some() {
+    // `"deploymatic": "api"` says that who created it asks for the deploy through the API.
+    let marks = &payload.deployment.payload;
+    if marks.get("deploymatic_id").is_some()
+        || marks.get("deploymatic").and_then(|v| v.as_str()) == Some("api")
+    {
         return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
     }
 
@@ -1075,6 +1079,7 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
             trigger: dep_trigger,
             pinned_digest: None,
             rollback_of: None,
+            registries: Default::default(),
             github_deployment_id: Some(gh_deployment_id),
         },
     ));
@@ -1298,6 +1303,7 @@ async fn handle_ref_webhook<B: crate::Backends>(
                 trigger: trigger_ctx.clone(),
                 pinned_digest: None,
                 rollback_of: None,
+                registries: Default::default(),
                 github_deployment_id: None,
             },
         ));

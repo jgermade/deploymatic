@@ -1467,6 +1467,7 @@ async fn rollback_deploy<B: Backends>(
             },
             pinned_digest: Some(digest),
             rollback_of: Some(source_id),
+            registries: Default::default(),
             github_deployment_id: None,
         },
     ));

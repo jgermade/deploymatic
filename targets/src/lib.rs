@@ -137,6 +137,8 @@ pub struct Job {
     pub ssh_identity_file: Option<PathBuf>,
     /// Optional Stage 02 (Fetch) source override (HTTPS archive or GitHub Release asset).
     pub fetch: Option<FetchSource>,
+    /// Registry credentials that came with the deploy; they win over the configured ones.
+    pub registries: RegistryCredentials,
 }
 
 impl Job {
@@ -438,7 +440,8 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     kubeconfig: kubeconfig.as_deref(),
                     context: context.as_deref(),
                 };
-                helm::run(helm_bin, &spec, job, timeout, &self.registries).await
+                let registries = self.registries.with(&job.registries);
+                helm::run(helm_bin, &spec, job, timeout, &registries).await
             }
         }
     }

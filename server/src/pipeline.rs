@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use deploymatic_artifact::{Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{Digest, RegistryCredentials, Resolver, SignatureVerifier};
 use deploymatic_config::{CosignIdentity, Environment, NotificationEvent, Project, Target};
 use deploymatic_store::Status;
 
@@ -23,6 +23,8 @@ pub(crate) struct Accepted {
     pub pinned_digest: Option<Digest>,
     /// The deploy a rollback repeats: its steps' digests are deployed again too.
     pub rollback_of: Option<i64>,
+    /// Registry credentials that came with the request. Never stored.
+    pub registries: RegistryCredentials,
     /// Optional existing GitHub Deployment ID supplied by the caller.
     pub github_deployment_id: Option<u64>,
 }
@@ -297,7 +299,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
             // Already claimed into `Status::Resolving`.
             let digest = app
                 .resolver
-                .resolve(image, &tag)
+                .resolve(image, &tag, &deploy.registries)
                 .await
                 .map_err(|e| e.to_string())?;
             let digest_str = digest.to_string();
@@ -314,13 +316,13 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
     }
 
     app.signatures
-        .verify(image, &digest, &project.artifact.cosign)
+        .verify(image, &digest, &project.artifact.cosign, &deploy.registries)
         .await
         .map_err(|e| e.to_string())?;
     // Every artifact is checked before anything is delivered.
     for step in &steps {
         app.signatures
-            .verify(step.image, &step.digest, step.cosign)
+            .verify(step.image, &step.digest, step.cosign, &deploy.registries)
             .await
             .map_err(|e| format!("step {}: {e}", step.name))?;
     }
@@ -345,6 +347,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         transforms: app.transforms_for(&deploy.project),
         ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment),
         fetch,
+        registries: deploy.registries.clone(),
     };
     app.runner.run(&environment.target, &job).await?;
 
@@ -424,7 +427,9 @@ async fn resolve_steps<'a, B: Backends>(
                     None => {
                         let template = artifact.tag.as_ref().or(project.artifact.tag.as_ref());
                         let tag = image_tag(template.map(String::as_str), &deploy.version);
-                        app.resolver.resolve(&artifact.image, &tag).await
+                        app.resolver
+                            .resolve(&artifact.image, &tag, &deploy.registries)
+                            .await
                     }
                 }
                 .map_err(|e| format!("step {name}: {e}"))?;

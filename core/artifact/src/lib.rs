@@ -112,6 +112,25 @@ impl RegistryCredentials {
         Ok(Self { entries })
     }
 
+    /// Credentials for one registry, e.g. the short-lived token of the CI job that asked for
+    /// a deploy.
+    pub fn single(registry: &str, username: &str, password: &str) -> Self {
+        let credential = BasicCredential {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        };
+        Self {
+            entries: BTreeMap::from([(registry.to_owned(), credential)]),
+        }
+    }
+
+    /// These credentials with a deploy's own ones, which win for their registries.
+    pub fn with(&self, job: &Self) -> Self {
+        let mut entries = self.entries.clone();
+        entries.extend(job.entries.iter().map(|(k, v)| (k.clone(), v.clone())));
+        Self { entries }
+    }
+
     /// Number of configured private registries.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -200,22 +219,26 @@ fn split_image(image: &str) -> Result<(&str, &str), ArtifactError> {
         .ok_or_else(|| ArtifactError::InvalidImage(image.to_owned()))
 }
 
-/// Resolves a tag to the digest it points to right now.
+/// Resolves a tag to the digest it points to right now. `job` holds the credentials that
+/// came with the deploy, if any.
 pub trait Resolver: Send + Sync {
     fn resolve(
         &self,
         image: &str,
         tag: &str,
+        job: &RegistryCredentials,
     ) -> impl Future<Output = Result<Digest, ArtifactError>> + Send;
 }
 
-/// Verifies that a digest is signed by the expected identity.
+/// Verifies that a digest is signed by the expected identity. `job` holds the credentials
+/// that came with the deploy, if any.
 pub trait SignatureVerifier: Send + Sync {
     fn verify(
         &self,
         image: &str,
         digest: &Digest,
         identity: &CosignIdentity,
+        job: &RegistryCredentials,
     ) -> impl Future<Output = Result<(), ArtifactError>> + Send;
 }
 
@@ -251,10 +274,15 @@ impl Default for OciResolver {
 }
 
 impl Resolver for OciResolver {
-    async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        image: &str,
+        tag: &str,
+        job: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         let (registry, repository) = split_image(image)?;
         let reference = Reference::with_tag(registry.into(), repository.into(), tag.into());
-        let auth = self.credentials.auth_for_registry(registry);
+        let auth = self.credentials.with(job).auth_for_registry(registry);
         let digest = self
             .client
             .fetch_manifest_digest(&reference, &auth)
@@ -298,6 +326,33 @@ mod tests {
             pinned_reference("ghcr.io/owner/app", &digest),
             format!("ghcr.io/owner/app@sha256:{HEX}")
         );
+    }
+
+    #[test]
+    fn the_credentials_of_a_deploy_win_for_their_registry_only() {
+        let basic = |creds: &RegistryCredentials, host: &str| match creds.auth_for_registry(host) {
+            RegistryAuth::Basic(user, password) => Some((user, password)),
+            _ => None,
+        };
+        let configured = RegistryCredentials::single("ghcr.io", "bot", "fixed")
+            .with(&RegistryCredentials::single("other.io", "bot", "other"));
+        let job = RegistryCredentials::single("ghcr.io", "x-access-token", "short-lived");
+        let merged = configured.with(&job);
+        assert_eq!(
+            basic(&merged, "ghcr.io"),
+            Some(("x-access-token".into(), "short-lived".into()))
+        );
+        assert_eq!(
+            basic(&merged, "other.io"),
+            Some(("bot".into(), "other".into()))
+        );
+        // The configured ones are as they were for the next deploy.
+        assert_eq!(
+            basic(&configured, "ghcr.io"),
+            Some(("bot".into(), "fixed".into()))
+        );
+        assert_eq!(basic(&job, "other.io"), None);
+        assert!(!format!("{merged:?}").contains("short-lived"));
     }
 
     #[test]

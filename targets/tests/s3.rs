@@ -21,6 +21,7 @@ fn job() -> Job {
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
+        registries: Default::default(),
     }
 }
 
@@ -37,7 +38,12 @@ fn files(paths: &[&str]) -> FakeSource {
 }
 
 impl ArtifactSource for FakeSource {
-    async fn files(&self, image: &str, digest: &str) -> Result<Vec<ArtifactFile>, String> {
+    async fn files(
+        &self,
+        image: &str,
+        digest: &str,
+        _: &deploymatic_artifact::RegistryCredentials,
+    ) -> Result<Vec<ArtifactFile>, String> {
         assert_eq!(image, "ghcr.io/owner/website");
         assert_eq!(digest, job().digest, "files are fetched by digest");
         self.0.clone()

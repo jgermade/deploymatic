@@ -106,6 +106,7 @@ mod tests {
             transforms: Vec::new(),
             ssh_identity_file: None,
             fetch: None,
+            registries: Default::default(),
         }
     }
 

@@ -183,6 +183,7 @@ fn job() -> Job {
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
+        registries: Default::default(),
     }
 }
 
@@ -378,7 +379,12 @@ async fn refuses_what_pages_cannot_take_before_calling_the_api() {
 struct NoFiles;
 
 impl ArtifactSource for NoFiles {
-    async fn files(&self, _: &str, _: &str) -> Result<Vec<ArtifactFile>, String> {
+    async fn files(
+        &self,
+        _: &str,
+        _: &str,
+        _: &deploymatic_artifact::RegistryCredentials,
+    ) -> Result<Vec<ArtifactFile>, String> {
         panic!("no artifact is fetched without a token")
     }
 }

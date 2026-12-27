@@ -82,7 +82,7 @@ async fn docker_compose_real_pull_and_up_wait() {
 
     let image = "ghcr.io/linuxcontainers/alpine";
     let digest = OciResolver::new()
-        .resolve(image, "latest")
+        .resolve(image, "latest", &Default::default())
         .await
         .expect("resolve live ghcr.io digest");
 
@@ -103,6 +103,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
+        registries: Default::default(),
     };
     let runner = Runner::new(tools);
     let target = Target::Compose {
@@ -275,6 +276,7 @@ async fn ssh_real_sshd_with_command_pinning() {
         transforms: Vec::new(),
         ssh_identity_file: None,
         fetch: None,
+        registries: Default::default(),
     };
     let target = Target::Ssh {
         host: "127.0.0.1".into(),

@@ -14,7 +14,9 @@ use deploymatic::{
     App, Backends, DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, Job,
     NoopMailer, NoopNotifier, TargetRunner, router,
 };
-use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, Resolver, SignatureVerifier,
+};
 use deploymatic_config::{Config, GitHubAppConfig, Target};
 use deploymatic_oidc::{JwksFetcher, OidcError};
 use deploymatic_store::Store;
@@ -214,7 +216,12 @@ impl JwksFetcher for Fetcher {
 
 struct FakeResolver;
 impl Resolver for FakeResolver {
-    async fn resolve(&self, _image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        _image: &str,
+        tag: &str,
+        _: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
         Digest::parse(&format!("sha256:{:0>64}", digits))
     }
@@ -227,6 +234,7 @@ impl SignatureVerifier for FakeVerifier {
         image: &str,
         digest: &Digest,
         _identity: &CosignIdentity,
+        _: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         if digest.as_str().ends_with("666") {
             return Err(ArtifactError::Verification {
@@ -954,7 +962,12 @@ impl TargetRunner for StepRunner {
 /// Only finds tags without a leading `v`; the frontend's 6.6.6 has a bad signature.
 struct NumberResolver;
 impl Resolver for NumberResolver {
-    async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        image: &str,
+        tag: &str,
+        _: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         assert!(!tag.starts_with('v'), "tag {tag:?} keeps its v");
         let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
         let marker = if image.ends_with("/web") { "f" } else { "b" };
@@ -969,6 +982,7 @@ impl SignatureVerifier for FrontendVerifier {
         image: &str,
         digest: &Digest,
         identity: &CosignIdentity,
+        _: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         assert!(identity.identity.contains("/build.yml@"));
         if image.ends_with("/web") && digest.as_str().ends_with("666") {
@@ -1194,6 +1208,11 @@ async fn deployments_deploymatic_created_do_not_start_another_deploy() {
     let server = steps_server("owner").await;
     let status = server
         .deployment(703, "v1.2.3", json!({ "deploymatic_id": 5 }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // Whoever created this one asks for the deploy through the API.
+    let status = server
+        .deployment(713, "v1.2.3", json!({ "deploymatic": "api" }))
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(server.app.store.get(1).expect("get").is_none());

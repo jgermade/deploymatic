@@ -132,7 +132,11 @@ async fn fetch(layers: Vec<Layer>) -> Result<Vec<(String, String)>, String> {
     let (registry, manifest_digest) = artifact(layers);
     let host = start(registry).await;
     let files = source()
-        .files(&format!("{host}/owner/site"), &manifest_digest)
+        .files(
+            &format!("{host}/owner/site"),
+            &manifest_digest,
+            &Default::default(),
+        )
         .await?;
     Ok(files
         .into_iter()
@@ -206,7 +210,11 @@ async fn manifest_not_matching_digest_is_rejected() {
     registry.blobs.extend(other.blobs);
     let host = start(registry).await;
     let err = source()
-        .files(&format!("{host}/owner/site"), &manifest_digest)
+        .files(
+            &format!("{host}/owner/site"),
+            &manifest_digest,
+            &Default::default(),
+        )
         .await
         .expect_err("mismatch");
     assert!(err.contains("manifest"), "{err}");
