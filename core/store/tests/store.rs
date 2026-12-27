@@ -1,4 +1,7 @@
-use deploymatic_store::{Denial, NewDeploy, Status, Store, StoreError};
+use deploymatic_config::AdminRole;
+use deploymatic_store::{
+    AdminSession, Denial, NewDeploy, NextToken, SessionDevice, Status, Store, StoreError,
+};
 use serde_json::json;
 
 fn store() -> Store {
@@ -220,54 +223,127 @@ fn cancel_and_claim_queued_are_mutually_exclusive() {
     );
 }
 
+/// A session of `user_id`, not bound to a device.
+fn admin_session(name: &str, user_id: i64, created_at: i64, ends_at: i64) -> AdminSession {
+    AdminSession {
+        id: format!("id-{name}"),
+        token_hash: name.into(),
+        user_id,
+        csrf_token: "csrf".into(),
+        created_at,
+        expires_at: ends_at,
+        ends_at,
+        device: None,
+    }
+}
+
+fn user_id(store: &Store, email: &str) -> i64 {
+    store
+        .get_admin_user(email)
+        .expect("get")
+        .expect("exists")
+        .id
+}
+
 #[test]
-fn admin_otp_session_and_passkey_lifecycle() {
-    use deploymatic_store::AdminSession;
+fn admin_session_lifecycle() {
+    let store = store();
+    let first = admin_session("one", 1, 200, 500);
+    store.create_admin_session(&first).expect("create");
+    assert_eq!(
+        store.get_admin_session("one").expect("get"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        store.admin_session_by_id("id-one").expect("get"),
+        Some(first)
+    );
 
-    let store = Store::open_in_memory().expect("open");
-    let first = store
-        .create_admin_otp("ops@example.com", "s1", "h1", 100, 700)
-        .expect("otp1");
-    let second = store
-        .create_admin_otp("ops@example.com", "s2", "h2", 110, 710)
-        .expect("otp2");
-    assert_ne!(first, second);
-
-    // Only the latest OTP is active.
-    let active = store
-        .latest_active_admin_otp("ops@example.com", 120)
-        .expect("query")
-        .expect("active");
-    assert_eq!(active.id, second);
-    assert_eq!(active.code_hash, "h2");
-    assert_eq!(store.increment_admin_otp_attempts(second).expect("inc"), 1);
-    assert!(store.consume_admin_otp(second, 130).expect("consume"));
-    assert!(!store.consume_admin_otp(second, 131).expect("consume twice"));
+    // Bound to a device once: a new cookie, and the one before works a little longer.
+    let device = SessionDevice {
+        dbsc_id: "dbsc".into(),
+        key: b"jwk".to_vec(),
+        alg: "ES256".into(),
+    };
+    let next = |token_hash| NextToken {
+        token_hash,
+        expires_at: 300,
+        previous_until: 230,
+    };
+    assert!(
+        !store
+            .renew_admin_session("id-one", next("x"))
+            .expect("unbound")
+    );
     assert!(
         store
-            .latest_active_admin_otp("ops@example.com", 132)
-            .expect("query")
-            .is_none()
+            .bind_admin_session("id-one", &device, next("two"))
+            .expect("bind")
     );
-
-    // Sessions
-    let session = AdminSession {
-        token_hash: "tokhash".into(),
-        email: "ops@example.com".into(),
-        csrf_token: "csrf123".into(),
-        created_at: 200,
-        expires_at: 500,
-    };
-    store
-        .create_admin_session(&session)
-        .expect("create session");
+    assert!(
+        !store
+            .bind_admin_session("id-one", &device, next("x"))
+            .expect("bind twice")
+    );
+    assert_eq!(store.get_admin_session("one").expect("get"), None);
+    let bound = store
+        .admin_session_by_previous_token("one", 229)
+        .expect("get")
+        .expect("still valid");
+    assert_eq!((bound.expires_at, bound.ends_at), (300, 500));
+    assert_eq!(bound.device.as_ref(), Some(&device));
     assert_eq!(
-        store.get_admin_session("tokhash").expect("get").as_ref(),
-        Some(&session)
+        store
+            .admin_session_by_previous_token("one", 230)
+            .expect("get"),
+        None
     );
-    store.delete_admin_session("tokhash").expect("delete");
-    assert!(store.get_admin_session("tokhash").expect("get").is_none());
+    assert_eq!(
+        store.admin_session_by_dbsc_id("dbsc").expect("get"),
+        Some(bound)
+    );
 
+    // Rotating keeps the device and ends every cookie before.
+    assert!(
+        store
+            .rotate_admin_session("id-one", "id-two", "three", "csrf2", 310)
+            .expect("rotate")
+    );
+    assert_eq!(store.get_admin_session("two").expect("get"), None);
+    assert_eq!(
+        store
+            .admin_session_by_previous_token("one", 1)
+            .expect("get"),
+        None
+    );
+    let rotated = store
+        .get_admin_session("three")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(
+        (rotated.id.as_str(), rotated.csrf_token.as_str()),
+        ("id-two", "csrf2")
+    );
+    assert_eq!(rotated.device, Some(device));
+
+    // Sign-out by session or by user; ended ones go with the next sign-in.
+    store
+        .create_admin_session(&admin_session("four", 1, 210, 900))
+        .expect("create");
+    assert_eq!(store.admin_sessions_of(1, 400).expect("list").len(), 2);
+    assert_eq!(store.admin_sessions_of(1, 500).expect("list").len(), 1);
+    store
+        .create_admin_session(&admin_session("five", 2, 500, 900))
+        .expect("create");
+    assert_eq!(store.get_admin_session("three").expect("get"), None);
+    assert_eq!(store.delete_admin_sessions_of(1).expect("delete"), 1);
+    store.delete_admin_session("id-five").expect("delete");
+    assert_eq!(store.get_admin_session("five").expect("get"), None);
+}
+
+#[test]
+fn admin_passkey_lifecycle() {
+    let store = store();
     // Passkeys
     let pk_id = store
         .insert_admin_passkey(
@@ -346,7 +422,7 @@ fn admin_otp_session_and_passkey_lifecycle() {
 #[test]
 fn initial_setup_and_admin_user_lifecycle() {
     use deploymatic_config::AdminRole;
-    use deploymatic_store::{AdminSession, StoreError};
+    use deploymatic_store::StoreError;
 
     let store = Store::open_in_memory().expect("open");
     assert!(!store.has_owner().expect("has_owner"));
@@ -442,13 +518,12 @@ fn initial_setup_and_admin_user_lifecycle() {
 
     // Deleting a user removes their active sessions and passkeys.
     store
-        .create_admin_session(&AdminSession {
-            token_hash: "member-sess".into(),
-            email: "member@example.com".into(),
-            csrf_token: "csrf".into(),
-            created_at: 120,
-            expires_at: 500,
-        })
+        .create_admin_session(&admin_session(
+            "member-sess",
+            user_id(&store, "member@example.com"),
+            120,
+            500,
+        ))
         .expect("create session");
     store
         .insert_admin_passkey(
@@ -840,18 +915,12 @@ fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
 
 #[test]
 fn session_ttl_shortens_open_sessions_and_never_extends_them() {
-    use deploymatic_store::{AdminSession, SESSION_TTL_SETTING};
+    use deploymatic_store::SESSION_TTL_SETTING;
 
     let store = Store::open_in_memory().expect("open");
     for (hash, created_at) in [("old", 1_000), ("new", 5_000)] {
         store
-            .create_admin_session(&AdminSession {
-                token_hash: hash.into(),
-                email: "ops@example.com".into(),
-                csrf_token: "csrf".into(),
-                created_at,
-                expires_at: created_at + 28_800,
-            })
+            .create_admin_session(&admin_session(hash, 1, created_at, created_at + 28_800))
             .expect("create session");
     }
     let expires_at = |hash: &str| {
@@ -881,4 +950,85 @@ fn session_ttl_shortens_open_sessions_and_never_extends_them() {
         .expect("reset");
     assert_eq!(stored(), None);
     assert_eq!(expires_at("new"), 5_600);
+}
+
+/// v7 databases keep their users and passkeys. Open sessions and codes end, and a user ID
+/// is never given to someone else.
+#[test]
+fn v7_database_keeps_users_and_passkeys() {
+    let dir = std::env::temp_dir().join(format!("deploymatic-store-v7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("deploymatic.db");
+    drop(Store::open(&path).expect("create"));
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP TABLE admin_users;
+             DROP TABLE admin_sessions;
+             CREATE TABLE admin_users (
+                 email      TEXT    PRIMARY KEY,
+                 role       TEXT    NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+                 created_at INTEGER NOT NULL,
+                 created_by TEXT
+             );
+             CREATE TABLE admin_sessions (
+                 token_hash TEXT    PRIMARY KEY,
+                 email      TEXT    NOT NULL,
+                 csrf_token TEXT    NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE TABLE admin_otps (id INTEGER PRIMARY KEY, email TEXT);
+             INSERT INTO admin_users VALUES ('ops@example.com', 'owner', 5, NULL);
+             INSERT INTO admin_users VALUES ('dev@example.com', 'member', 6, 'ops@example.com');
+             INSERT INTO admin_sessions VALUES ('old', 'ops@example.com', 'csrf', 5, 99999999999);
+             INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
+               VALUES ('ops@example.com', 'uuid-ops', 'cred', 'Laptop', '{}', 10);
+             PRAGMA user_version = 7;",
+        )
+        .expect("downgrade");
+    }
+
+    let store = Store::open(&path).expect("migrate");
+    let users = store.list_admin_users().expect("list");
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].email, "ops@example.com");
+    assert_eq!(users[0].role, AdminRole::Owner);
+    assert_eq!(users[1].created_by.as_deref(), Some("ops@example.com"));
+    assert_eq!(store.get_admin_session("old").expect("get"), None);
+    let (ops, dev) = (users[0].id, users[1].id);
+    assert_eq!(
+        store.list_admin_passkeys("ops@example.com").expect("list")[0].name,
+        "Laptop"
+    );
+
+    // The handle of the passkeys already registered is the user's, until they have their own.
+    assert_eq!(
+        store.webauthn_handle(ops).expect("handle").as_deref(),
+        Some("uuid-ops")
+    );
+    assert_eq!(
+        store.user_id_by_webauthn_handle("uuid-ops").expect("user"),
+        Some(ops)
+    );
+    assert_eq!(store.webauthn_handle(dev).expect("handle"), None);
+    store.set_webauthn_handle(dev, "uuid-dev").expect("set");
+    store.set_webauthn_handle(dev, "another").expect("kept");
+    assert_eq!(
+        store.user_id_by_webauthn_handle("uuid-dev").expect("user"),
+        Some(dev)
+    );
+    assert_eq!(
+        store.user_id_by_webauthn_handle("another").expect("user"),
+        None
+    );
+
+    store.delete_admin_user("dev@example.com").expect("delete");
+    store
+        .upsert_admin_user("new@example.com", AdminRole::Member, None, 7)
+        .expect("add");
+    assert!(user_id(&store, "new@example.com") > dev);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -8,15 +8,19 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use deploymatic_policy::AdminAction;
-use serde::Deserialize;
+use passgate::AuthError;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::config_api::record_audit_event;
+use super::gate::{note_passkey_device, read_cookie, rotated, set_ceremony_cookie};
 use super::{
-    AdminState, AuthSession, PasskeyAuthFinishRequest, PasskeyAuthStartResponse, PendingCeremony,
-    SessionAuth, check_csrf_header, json_error, load_session_for, record_passkey_use,
-    stored_passkeys, with_security_headers,
+    AdminState, AuthSession, SessionAuth, check_csrf_header, json_error, load_session_for,
+    with_security_headers,
 };
 use crate::selfupdate::SelfUpdate;
 use crate::version::Version;
@@ -172,6 +176,20 @@ async fn idle<B: Backends>(app: &App<B>, self_update: &SelfUpdate) -> Result<(),
     }
 }
 
+const UPDATE_TOKEN: &str = "server-update";
+
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    user_id: i64,
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateFinishBody {
+    challenge_id: String,
+    credential: PublicKeyCredential,
+}
+
 #[derive(Deserialize)]
 struct UpdateStartBody {
     version: String,
@@ -198,44 +216,41 @@ async fn start<B: Backends>(
     offered(app, version)?;
     idle(app, ready.self_update).await?;
 
-    let email = ready.auth.session.email;
-    let passkeys = stored_passkeys(app, &email).await?;
-    if passkeys.is_empty() {
+    let session = &ready.auth.session;
+    let gate = &ready.admin.gate;
+    let internal = |e: AuthError| {
+        tracing::error!(error = %e, "cannot start the update confirmation");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    };
+    // By passkey, always: an email code is not enough to replace the server.
+    if gate
+        .list_passkeys(&session.user)
+        .await
+        .map_err(internal)?
+        .is_empty()
+    {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "Updates are confirmed with a passkey. Add one to your account first.",
         ));
     }
-    let (options, state) = ready
-        .admin
-        .webauthn
-        .start_passkey_authentication(&passkeys)
-        .map_err(|e| {
-            tracing::error!(error = %e, "cannot start the update confirmation");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        })?;
-    let ceremony = PendingCeremony::ConfirmUpdate {
-        email,
-        version,
-        state,
+    let (options, ceremony) = gate.begin_step_up(&session.user).await.map_err(internal)?;
+    // What the passkey confirms: this version, asked for by this user.
+    let asked = Asked {
+        user_id: session.user.id,
+        version: version.to_string(),
     };
-    let challenge_id = ready
-        .admin
-        .insert_challenge(ceremony, now())
-        .map_err(|msg| json_error(StatusCode::TOO_MANY_REQUESTS, msg))?;
-    Ok(with_security_headers(
-        Json(PasskeyAuthStartResponse {
-            challenge_id,
-            options,
-        })
-        .into_response(),
-    ))
+    let challenge_id = gate.sign_token(UPDATE_TOKEN, &asked, gate.config().passkey_ceremony_ttl);
+    let mut res = Json(json!({ "challenge_id": challenge_id, "options": options })).into_response();
+    let name = gate.config().cookie_names().step_up;
+    set_ceremony_cookie(&mut res, gate, &name, &ceremony);
+    Ok(with_security_headers(res))
 }
 
 async fn update_finish<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
-    Json(body): Json<PasskeyAuthFinishRequest>,
+    Json(body): Json<UpdateFinishBody>,
 ) -> Response {
     match finish(&app, &headers, &body).await {
         Ok(resp) | Err(resp) => resp,
@@ -245,41 +260,60 @@ async fn update_finish<B: Backends>(
 async fn finish<B: Backends>(
     app: &App<B>,
     headers: &HeaderMap,
-    body: &PasskeyAuthFinishRequest,
+    body: &UpdateFinishBody,
 ) -> Result<Response, Response> {
     let ready = ready(app, headers).await?;
     let session = &ready.auth.session;
-    let Some(PendingCeremony::ConfirmUpdate {
-        email,
-        version,
-        state,
-    }) = ready.admin.take_challenge(&body.challenge_id, now())
-    else {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "challenge expired or invalid",
-        ));
-    };
-    if email != session.email {
+    let gate = &ready.admin.gate;
+    let expired = || json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
+    let asked: Asked = gate
+        .verify_token(UPDATE_TOKEN, &body.challenge_id)
+        .map_err(|_| expired())?;
+    let version = Version::parse(&asked.version).ok_or_else(expired)?;
+    if asked.user_id != session.user.id {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     }
-    let used = ready
-        .admin
-        .webauthn
-        .finish_passkey_authentication(&body.credential, &state)
+    let ceremony =
+        read_cookie(headers, &gate.config().cookie_names().step_up).ok_or_else(expired)?;
+    let done = gate
+        .finish_step_up(&session.inner, &session.user, &ceremony, &body.credential)
+        .await
         .map_err(|e| {
-            tracing::info!(error = %e, %email, "update confirmation rejected");
+            tracing::info!(error = %e, email = %session.email, "update confirmation rejected");
             json_error(StatusCode::FORBIDDEN, "passkey verification failed")
         })?;
-    record_passkey_use(app, headers, &email, &used).await;
+    note_passkey_device(
+        app,
+        headers,
+        URL_SAFE_NO_PAD.encode(&body.credential.raw_id),
+    )
+    .await;
+    // Spent here: the token this confirmation gives must not open anything else.
+    let spent = gate
+        .verify_step_up(&done.session, &session.user, Some(&done.step_up_token))
+        .await;
+    let res = match spent {
+        Ok(()) => update(app, &ready, version).await,
+        Err(_) => Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
+    };
+    // The confirmation changed the session, whatever came of the update.
+    let (Ok(res) | Err(res)) = res;
+    Ok(rotated(res, gate, &done.cookie_token, &done.session))
+}
 
+async fn update<B: Backends>(
+    app: &App<B>,
+    ready: &Ready<'_>,
+    version: Version,
+) -> Result<Response, Response> {
+    let email = &ready.auth.session.email;
     let _one_at_a_time = ready.self_update.lock.lock().await;
     offered(app, version)?;
     idle(app, ready.self_update).await?;
     // Before the backup, so the entry is still there if the backup is restored.
     record_audit_event(
         app,
-        &email,
+        email,
         ready.auth.role.as_str(),
         "server.update",
         "server",

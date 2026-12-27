@@ -22,6 +22,9 @@ export const store = $reactive({
   // What the confirm dialog shows. Unlike `confirm`, it is not cleared when the
   // dialog settles, so the text stays put while the close transition runs.
   confirmView: { title: "", body: "", confirmLabel: "Confirm", tone: "danger" },
+  // Pending "Confirm it's you" (see confirmIdentity), and the ways to answer it.
+  identity: null,
+  identityWays: [],
   openNewDeployModal: false,
   // True while the create-deploy dialog is shown over the current view.
   newDeployOverlay: false,
@@ -62,6 +65,31 @@ export function settleConfirm(ok) {
   const dlg = document.getElementById("confirm-dialog");
   if (dlg && dlg.open) dlg.close();
   if (pending) pending.resolve(Boolean(ok));
+}
+
+/**
+ * Ask the user to prove it is them, with a passkey or an emailed code, before a
+ * sensitive change. Resolves to the single-use token of the confirmation, or to
+ * null if they cancel.
+ */
+function confirmIdentity(ways) {
+  if (store.identity) settleIdentity(null);
+  return new Promise((resolve) => {
+    store.identity = { resolve };
+    store.identityWays = ways;
+    window.requestAnimationFrame(() => {
+      const dlg = document.getElementById("identity-dialog");
+      if (dlg && !dlg.open) dlg.showModal();
+    });
+  });
+}
+
+export function settleIdentity(token) {
+  const pending = store.identity;
+  store.identity = null;
+  const dlg = document.getElementById("identity-dialog");
+  if (dlg && dlg.open) dlg.close();
+  if (pending) pending.resolve(token);
 }
 
 /**
@@ -131,7 +159,31 @@ window.addEventListener("popstate", () => {
   revealActiveTabs();
 });
 
+/**
+ * A JSON request to the server. A change that must be confirmed asks for it and
+ * is then sent again; one refused because the session's CSRF token changed (it
+ * does on each confirmation, maybe in another tab) is retried with the new one.
+ */
 export async function apiRequest(url, options = {}) {
+  try {
+    return await sendRequest(url, options);
+  } catch (err) {
+    if (err.status !== 403 || !store.user) throw err;
+    if (err.message === "invalid CSRF token") {
+      const state = await sendRequest("/api/admin/state", { method: "GET" });
+      if (!state.user || state.user.email !== store.user.email) throw err;
+      if (state.user.csrf_token === store.user.csrf_token) throw err;
+      store.user.csrf_token = state.user.csrf_token;
+      return apiRequest(url, options);
+    }
+    if (!err.data?.confirm) throw err;
+    const token = await confirmIdentity(err.data.confirm);
+    if (!token) throw new Error("The change was not confirmed, so nothing was done.");
+    return sendRequest(url, { ...options, headers: { ...options.headers, "X-Step-Up-Token": token } });
+  }
+}
+
+async function sendRequest(url, options) {
   const headers = {
     Accept: "application/json",
     ...(options.headers || {}),
@@ -149,6 +201,9 @@ export async function apiRequest(url, options = {}) {
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
+
+  const newCsrf = res.headers.get("X-CSRF-Token");
+  if (newCsrf && store.user) store.user.csrf_token = newCsrf;
 
   const text = await res.text();
   let data = null;
@@ -249,6 +304,7 @@ async function passkeyCeremony(startPath, body, finishPath) {
   if (!cred) throw new Error("Passkey authentication canceled.");
 
   const payload = {
+    // Only updates have one; the rest is kept in a cookie.
     challenge_id: start.challenge_id,
     credential: {
       id: cred.id,
@@ -278,6 +334,12 @@ export async function checkForUpdates() {
   return store.version;
 }
 
+/** Confirms a sensitive change with a passkey. Returns the token to make it with. */
+export async function confirmWithPasskey() {
+  const done = await passkeyCeremony("/api/admin/confirm/passkey/start", {}, "/api/admin/confirm/passkey/finish");
+  return done.token;
+}
+
 /** Owner only: updates this server to `version`, confirmed with a passkey. */
 export const updateServer = (version) =>
   passkeyCeremony("/api/admin/update/start", { version }, "/api/admin/update/finish");
@@ -300,7 +362,6 @@ export async function registerPasskey(name) {
   if (!cred) throw new Error("Passkey registration canceled.");
 
   const payload = {
-    challenge_id: start.challenge_id,
     name: name || "Security key",
     credential: {
       id: cred.id,

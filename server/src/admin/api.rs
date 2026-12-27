@@ -10,32 +10,35 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{LOCATION, SET_COOKIE};
+use axum::http::header::LOCATION;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use deploymatic_artifact::Digest;
 use deploymatic_config::{AdminRole, SmtpTls};
-use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin, authorize_admin_login};
+use deploymatic_policy::{AdminAction, AdminDenial, authorize_admin};
 use deploymatic_store::{
     AdminUser, DenialRecord, DeployFilter, DeployRecord, NewDeploy, Status, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::mailer::{Mailer, SmtpSettings};
+use crate::mailer::{CodeUse, Mailer, SmtpSettings};
 use crate::pipeline::{self, Accepted};
 use crate::{App, Backends};
 
 use super::passkey_info::{PasskeyKind, passkey_kind, provider_name};
 
+use super::gate::{self, Confirm, SESSION_TTL_CHOICES, session_ttl_secs};
 use super::{
-    DASHBOARD_DENIAL_LIMIT, DASHBOARD_DEPLOY_LIMIT, MAX_OTP_ATTEMPTS, OTP_TTL_SECS, PendingSetup,
-    SESSION_TTL_CHOICES, SessionAuth, check_csrf_header, clear_session_cookie, constant_time_eq,
-    create_session_and_cookie, db_time, extract_session_cookie, generate_otp_code, hash_otp,
-    is_setup_mode, json_error, load_session_for, load_smtp_settings, lookup_user_role,
-    non_empty_trimmed, normalize_email, now, parse_smtp_tls, random_hex, session_ttl_secs,
-    sha256_hex, too_many_requests_json, validate_passkey_name, with_security_headers,
+    DASHBOARD_DENIAL_LIMIT, DASHBOARD_DEPLOY_LIMIT, MAX_OTP_ATTEMPTS, OTP_TTL_SECS,
+    PasskeyAuthFinishRequest, PendingSetup, SessionAuth, check_csrf_header, constant_time_eq,
+    db_time, generate_otp_code, hash_otp, is_setup_mode, json_error, load_session_for,
+    load_smtp_settings, lookup_user_role, non_empty_trimmed, normalize_email, now, parse_smtp_tls,
+    passkey_owner, random_hex, too_many_requests_json, validate_passkey_name,
+    with_security_headers,
 };
 
 pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
@@ -46,6 +49,22 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
         .route("/api/admin/auth/otp/request", post(otp_request::<B>))
         .route("/api/admin/auth/otp/verify", post(otp_verify::<B>))
         .route("/api/admin/auth/logout", post(logout::<B>))
+        .route(
+            "/api/admin/confirm/passkey/start",
+            post(confirm_passkey_start::<B>),
+        )
+        .route(
+            "/api/admin/confirm/passkey/finish",
+            post(confirm_passkey_finish::<B>),
+        )
+        .route(
+            "/api/admin/confirm/email/start",
+            post(confirm_email_start::<B>),
+        )
+        .route(
+            "/api/admin/confirm/email/finish",
+            post(confirm_email_finish::<B>),
+        )
         .route("/api/admin/dashboard", get(dashboard_get::<B>))
         .route("/api/admin/deploys/dispatch", post(deploy_dispatch::<B>))
         .route("/api/admin/deploys/{id}", get(deploy_detail_get::<B>))
@@ -222,6 +241,11 @@ struct OtpRequestBody {
 #[derive(Deserialize)]
 struct OtpVerifyBody {
     email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct ConfirmCodeBody {
     code: String,
 }
 
@@ -411,7 +435,13 @@ async fn setup_start<B: Backends>(
     let code_hash = hash_otp(&salt, &owner_email, &code);
     if let Err(e) = app
         .mailer
-        .send_otp(&smtp, &owner_email, &code, OTP_TTL_SECS / 60)
+        .send_otp(
+            &smtp,
+            &owner_email,
+            &code,
+            CodeUse::SignIn,
+            OTP_TTL_SECS / 60,
+        )
         .await
     {
         tracing::warn!(error = %e, email = %owner_email, "setup SMTP test delivery failed");
@@ -516,14 +546,6 @@ async fn setup_verify<B: Backends>(
         guard.pending = None;
     }
 
-    let cookie = match create_session_and_cookie(&app, &owner_email).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot create owner session after setup");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
-        }
-    };
-
     super::config_api::record_audit_event(
         &app,
         &owner_email,
@@ -540,15 +562,15 @@ async fn setup_verify<B: Backends>(
     )
     .await;
 
-    tracing::info!(email = %owner_email, "initial setup completed; owner signed in");
-    let mut res = json_ok(json!({
-        "ok": true,
-        "email": owner_email,
-    }));
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(SET_COOKIE, val);
+    tracing::info!(email = %owner_email, "initial setup completed; owner created");
+    let res = json_ok(json!({ "ok": true, "email": owner_email }));
+    match super::start_owner_session(&admin_state.gate, &owner_email, res).await {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot create owner session after setup");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
     }
-    res
 }
 
 // --- Authentication ---------------------------------------------------------
@@ -557,210 +579,174 @@ async fn otp_request<B: Backends>(
     State(app): State<Arc<App<B>>>,
     Json(body): Json<OtpRequestBody>,
 ) -> Response {
-    if is_setup_mode(&app) {
+    let Some(admin) = app.admin.as_ref().filter(|a| !a.is_setup_mode()) else {
         return json_error(StatusCode::CONFLICT, "setup required");
-    }
-    if let Err(retry) = app
-        .rate_limiter
-        .check("otp:req:all", app.rate_limits.otp_request_global)
-    {
-        tracing::warn!("global OTP request rate limit exceeded");
-        return too_many_requests_json(retry);
-    }
-    let normalized_email = normalize_email(&body.email);
-    if !normalized_email.is_empty()
-        && let Err(retry) = app.rate_limiter.check(
-            &format!("otp:req:{normalized_email}"),
-            app.rate_limits.otp_request_per_email,
-        )
-    {
-        tracing::warn!(email = %normalized_email, "per-email OTP request rate limit exceeded");
-        return too_many_requests_json(retry);
-    }
-    let generic_msg = "If that email is authorized, a 6-digit sign-in code has been sent.";
-    let role = lookup_user_role(&app, &body.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &body.email, role) else {
-        tracing::info!("admin OTP requested for unauthorized email");
-        return json_ok(json!({
-            "ok": true,
-            "email": normalized_email,
-            "message": generic_msg,
-        }));
     };
-
-    let smtp = match load_smtp_settings(&app).await {
-        Ok(Some(smtp)) => smtp,
-        Ok(None) => {
-            tracing::error!("no SMTP settings configured for OTP delivery");
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "SMTP is not configured.");
+    match gate::request_code(&app, &admin.gate, &body.email).await {
+        Ok(sent) => {
+            let res = json_ok(json!({
+                "ok": true,
+                "email": sent.email,
+                "message": sent.message,
+            }));
+            sent.with_cookie(res, &admin.gate)
         }
-        Err(e) => {
-            tracing::error!(error = %e, "cannot load SMTP settings");
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Unable to deliver sign-in email.",
-            );
-        }
-    };
-
-    let code = generate_otp_code();
-    let salt = random_hex(16);
-    let code_hash = hash_otp(&salt, &canonical_email, &code);
-    let now_secs = now();
-    let expires_at = now_secs.saturating_add(OTP_TTL_SECS);
-    let email_for_store = canonical_email.clone();
-    if let Err(e) = app
-        .with_store(move |s| {
-            s.create_admin_otp(
-                &email_for_store,
-                &salt,
-                &code_hash,
-                db_time(now_secs),
-                db_time(expires_at),
-            )
-        })
-        .await
-    {
-        tracing::error!(error = %e, "cannot store admin OTP");
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Unable to send sign-in code right now.",
-        );
+        Err(refusal) => refusal.json(),
     }
-
-    if let Err(e) = app
-        .mailer
-        .send_otp(&smtp, &canonical_email, &code, OTP_TTL_SECS / 60)
-        .await
-    {
-        tracing::error!(error = %e, email = %canonical_email, "cannot send admin OTP email");
-        return json_error(StatusCode::BAD_GATEWAY, "Unable to deliver sign-in email.");
-    }
-
-    tracing::info!(email = %canonical_email, "admin OTP sent");
-    json_ok(json!({
-        "ok": true,
-        "email": canonical_email,
-        "message": generic_msg,
-    }))
 }
 
 async fn otp_verify<B: Backends>(
     State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
     Json(body): Json<OtpVerifyBody>,
 ) -> Response {
-    if is_setup_mode(&app) {
+    let Some(admin) = app.admin.as_ref().filter(|a| !a.is_setup_mode()) else {
         return json_error(StatusCode::CONFLICT, "setup required");
-    }
-    let normalized_email = normalize_email(&body.email);
-    if !normalized_email.is_empty()
-        && let Err(retry) = app.rate_limiter.check(
-            &format!("otp:ver:{normalized_email}"),
-            app.rate_limits.otp_verify_per_email,
-        )
-    {
-        tracing::warn!(email = %normalized_email, "per-email OTP verify rate limit exceeded");
-        return too_many_requests_json(retry);
-    }
-    let invalid = "Invalid or expired sign-in code.";
-    let role = lookup_user_role(&app, &body.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &body.email, role) else {
-        tracing::info!("admin OTP verify attempted for unauthorized email");
-        return json_error(StatusCode::UNAUTHORIZED, invalid);
     };
-    let code = body.code.trim();
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return json_error(StatusCode::UNAUTHORIZED, invalid);
-    }
-
-    let now_secs = now();
-    let email_lookup = canonical_email.clone();
-    let otp = match app
-        .with_store(move |s| s.latest_active_admin_otp(&email_lookup, db_time(now_secs)))
-        .await
-    {
-        Ok(Some(otp)) => otp,
-        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, invalid),
-        Err(e) => {
-            tracing::error!(error = %e, "cannot query admin OTP");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+    match gate::sign_in_with_code(&app, &admin.gate, &headers, &body.email, &body.code).await {
+        Ok(started) => {
+            let res = json_ok(json!({ "ok": true, "email": started.user.email }));
+            gate::signed_in(res, &admin.gate, &started)
         }
-    };
-
-    if otp.attempts >= MAX_OTP_ATTEMPTS {
-        let otp_id = otp.id;
-        let _ = app
-            .with_store(move |s| s.consume_admin_otp(otp_id, db_time(now_secs)))
-            .await;
-        return json_error(StatusCode::UNAUTHORIZED, invalid);
+        Err(refusal) => refusal.json(),
     }
-
-    let candidate_hash = hash_otp(&otp.code_salt, &canonical_email, code);
-    if !constant_time_eq(&candidate_hash, &otp.code_hash) {
-        let otp_id = otp.id;
-        let _ = app
-            .with_store(move |s| s.increment_admin_otp_attempts(otp_id))
-            .await;
-        return json_error(StatusCode::UNAUTHORIZED, invalid);
-    }
-
-    let otp_id = otp.id;
-    let consumed = match app
-        .with_store(move |s| s.consume_admin_otp(otp_id, db_time(now_secs)))
-        .await
-    {
-        Ok(consumed) => consumed,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot consume admin OTP");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
-        }
-    };
-    if !consumed {
-        return json_error(StatusCode::UNAUTHORIZED, invalid);
-    }
-
-    let cookie = match create_session_and_cookie(&app, &canonical_email).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot create admin session");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
-        }
-    };
-
-    tracing::info!(email = %canonical_email, method = "otp", "admin signed in");
-    let mut res = json_ok(json!({
-        "ok": true,
-        "email": canonical_email,
-    }));
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(SET_COOKIE, val);
-    }
-    res
 }
 
 async fn logout<B: Backends>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {
-    if let Some(raw_token) = extract_session_cookie(&headers) {
-        let token_hash = sha256_hex(raw_token.as_bytes());
-        let lookup = token_hash.clone();
-        if let Ok(Some(session)) = app.with_store(move |s| s.get_admin_session(&lookup)).await {
-            if !check_csrf_header(&headers, &session.csrf_token) {
-                return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
-            }
-            let _ = app
-                .with_store(move |s| s.delete_admin_session(&token_hash))
-                .await;
+    let csrf_ok = |expected: &str| check_csrf_header(&headers, expected);
+    super::end_session(&app, &headers, csrf_ok, json_ok(json!({ "ok": true })))
+        .await
+        .unwrap_or_else(|| json_error(StatusCode::FORBIDDEN, "invalid CSRF token"))
+}
+
+// --- Confirming sensitive changes (step-up) -----------------------------------
+
+/// Starts confirming with a passkey. The answer's options go to the browser as they are.
+async fn confirm_passkey_start<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    let (gate, session) = match passkey_owner(&app, &headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    match gate.begin_step_up(&session.user).await {
+        Ok((options, ceremony)) => {
+            let mut res = json_ok(json!({ "options": options }));
+            let name = gate.config().cookie_names().step_up;
+            gate::set_ceremony_cookie(&mut res, gate, &name, &ceremony);
+            res
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot start the confirmation");
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "No passkey is registered for this account.",
+            )
         }
     }
-    let is_https = app
-        .config()
-        .admin
-        .as_ref()
-        .is_some_and(|a| a.public_url.starts_with("https://"));
-    let mut res = json_ok(json!({ "ok": true }));
-    if let Ok(val) = HeaderValue::from_str(&clear_session_cookie(is_https)) {
-        res.headers_mut().insert(SET_COOKIE, val);
+}
+
+async fn confirm_passkey_finish<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<PasskeyAuthFinishRequest>,
+) -> Response {
+    let (gate, session) = match passkey_owner(&app, &headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let name = gate.config().cookie_names().step_up;
+    let Some(ceremony) = gate::read_cookie(&headers, &name) else {
+        return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
+    };
+    let done = gate
+        .finish_step_up(&session.inner, &session.user, &ceremony, &body.credential)
+        .await;
+    if done.is_ok() {
+        let id = URL_SAFE_NO_PAD.encode(&body.credential.raw_id);
+        gate::note_passkey_device(&app, &headers, id).await;
     }
-    res
+    confirmed(gate, &session, &name, done, "passkey verification failed")
+}
+
+/// Emails a confirmation code to the account's own address.
+async fn confirm_email_start<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+) -> Response {
+    let (gate, session) = match passkey_owner(&app, &headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    match gate::send_confirmation_code(&app, gate, &session).await {
+        Ok(flow) => {
+            let mut res = json_ok(json!({ "ok": true, "email": session.email }));
+            let name = gate.config().cookie_names().step_up_email;
+            gate::set_ceremony_cookie(&mut res, gate, &name, &flow);
+            res
+        }
+        Err(refusal) => refusal.json(),
+    }
+}
+
+async fn confirm_email_finish<B: Backends>(
+    State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
+    Json(body): Json<ConfirmCodeBody>,
+) -> Response {
+    let (gate, session) = match passkey_owner(&app, &headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let name = gate.config().cookie_names().step_up_email;
+    let wrong = "Invalid or expired code.";
+    let Some(flow) = gate::read_cookie(&headers, &name) else {
+        return json_error(StatusCode::FORBIDDEN, wrong);
+    };
+    let done = gate
+        .finish_step_up_email(&session.inner, &session.user, &flow, &body.code)
+        .await;
+    confirmed(gate, &session, &name, done, wrong)
+}
+
+/// Hands over the single-use token of a confirmation, with the session it rotated.
+fn confirmed(
+    gate: &gate::Gate,
+    session: &super::PanelSession,
+    flow_cookie: &str,
+    done: passgate::Result<passgate::StepUpResult>,
+    refused: &str,
+) -> Response {
+    match done {
+        Ok(done) => {
+            tracing::info!(email = %session.email, "sensitive change confirmed");
+            let mut res = json_ok(json!({ "token": done.step_up_token }));
+            gate::set_cookie(&mut res, gate, flow_cookie, "", 0);
+            gate::rotated(res, gate, &done.cookie_token, &done.session)
+        }
+        Err(e @ passgate::AuthError::Store(_)) => {
+            tracing::error!(error = %e, "cannot confirm");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+        Err(e) => {
+            tracing::info!(error = %e, email = %session.email, "confirmation rejected");
+            json_error(StatusCode::FORBIDDEN, refused)
+        }
+    }
+}
+
+/// Refuses a sensitive change that was not just confirmed.
+async fn require<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+    session: &super::PanelSession,
+    confirm: Confirm,
+) -> Result<(), Response> {
+    let Some(admin) = app.admin.as_ref() else {
+        return Err(json_error(StatusCode::NOT_FOUND, "admin panel is disabled"));
+    };
+    gate::require_confirmation(&admin.gate, headers, session, confirm).await
 }
 
 // --- Dashboard & Deploys ----------------------------------------------------
@@ -1376,6 +1362,9 @@ async fn users_add<B: Backends>(
     if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
+    if let Err(resp) = require(&app, &headers, &auth.session, Confirm::Always).await {
+        return resp;
+    }
 
     let email = normalize_email(&body.email);
     if !deploymatic_config::is_valid_email(&email) {
@@ -1445,6 +1434,9 @@ async fn users_role<B: Backends>(
     if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
     }
+    if let Err(resp) = require(&app, &headers, &auth.session, Confirm::Always).await {
+        return resp;
+    }
 
     let email = normalize_email(&body.email);
     let Some(target_role) = AdminRole::parse(&body.role) else {
@@ -1512,6 +1504,9 @@ async fn users_delete<B: Backends>(
     };
     if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    if let Err(resp) = require(&app, &headers, &auth.session, Confirm::Always).await {
+        return resp;
     }
 
     let email = normalize_email(&body.email);
@@ -1610,9 +1605,15 @@ fn configured_session_ttl<B: Backends>(app: &App<B>) -> Result<u64, String> {
         .ok_or_else(|| "admin panel is disabled".to_owned())
 }
 
+async fn current_session_ttl<B: Backends>(app: &App<B>, configured: u64) -> Result<u64, String> {
+    app.with_store(move |s| session_ttl_secs(s, configured))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 async fn session_settings_json<B: Backends>(app: &App<B>) -> Result<serde_json::Value, String> {
     let configured = configured_session_ttl(app)?;
-    let ttl_secs = session_ttl_secs(app, configured).await?;
+    let ttl_secs = current_session_ttl(app, configured).await?;
     let mut choices: Vec<u64> = SESSION_TTL_CHOICES.map(u64::from).to_vec();
     choices.push(configured);
     choices.sort_unstable();
@@ -1670,7 +1671,7 @@ async fn settings_session_post<B: Backends>(
             }
         }
     };
-    let previous = match session_ttl_secs(&app, configured).await {
+    let previous = match current_session_ttl(&app, configured).await {
         Ok(v) => v,
         Err(e) => return internal(e),
     };
@@ -1713,6 +1714,9 @@ async fn settings_smtp_post<B: Backends>(
     };
     if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    if let Err(resp) = require(&app, &headers, &auth.session, Confirm::UnlessOnlyEmail).await {
+        return resp;
     }
 
     if body.smtp_port == 0 {
@@ -1882,6 +1886,9 @@ async fn passkey_delete<B: Backends>(
     };
     if !check_csrf_header(&headers, &auth.session.csrf_token) {
         return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
+    }
+    if let Err(resp) = require(&app, &headers, &auth.session, Confirm::Always).await {
+        return resp;
     }
 
     let email = auth.session.email.clone();

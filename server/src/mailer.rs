@@ -79,6 +79,15 @@ impl SmtpSettings {
     }
 }
 
+/// What an emailed code is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeUse {
+    /// Signing in, or finishing the first setup.
+    SignIn,
+    /// Confirming a sensitive change from a session already open.
+    Confirm,
+}
+
 /// Sends admin authentication emails using the provided SMTP settings.
 /// Replaced with an in-memory fake in tests.
 pub trait Mailer: Send + Sync {
@@ -87,6 +96,7 @@ pub trait Mailer: Send + Sync {
         smtp: &SmtpSettings,
         to: &str,
         code: &str,
+        purpose: CodeUse,
         expires_minutes: u64,
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -101,6 +111,7 @@ impl Mailer for NoopMailer {
         _smtp: &SmtpSettings,
         _to: &str,
         _code: &str,
+        _purpose: CodeUse,
         _expires_minutes: u64,
     ) -> Result<(), String> {
         Err("email delivery is not configured".into())
@@ -147,6 +158,7 @@ impl Mailer for SmtpMailer {
         smtp: &SmtpSettings,
         to: &str,
         code: &str,
+        purpose: CodeUse,
         expires_minutes: u64,
     ) -> Result<(), String> {
         let from: Mailbox = smtp
@@ -157,17 +169,28 @@ impl Mailer for SmtpMailer {
             .parse()
             .map_err(|e| format!("invalid recipient address: {e}"))?;
         let transport = Self::build_transport(smtp)?;
+        let (what, not_you) = match purpose {
+            CodeUse::SignIn => (
+                "sign-in",
+                "If you did not request this code, you can ignore this email.",
+            ),
+            CodeUse::Confirm => (
+                "confirmation",
+                "It confirms a change to users, passkeys or email settings from a session of yours. If that was \
+                 not you, do not share the code: someone else is signed in as you.",
+            ),
+        };
         let body = format!(
-            "Your deploymatic sign-in code is: {code}\n\n\
+            "Your deploymatic {what} code is: {code}\n\n\
              This code expires in {expires_minutes} minutes and can only be used once.\n\
              Origin: {}\n\n\
-             If you did not request this code, you can ignore this email.\n",
+             {not_you}\n",
             self.public_url
         );
         let message = Message::builder()
             .from(from)
             .to(recipient)
-            .subject("Your deploymatic sign-in code")
+            .subject(format!("Your deploymatic {what} code"))
             .body(body)
             .map_err(|e| format!("cannot build OTP email: {e}"))?;
         transport
@@ -199,11 +222,16 @@ impl Mailer for OptionalSmtpMailer {
         smtp: &SmtpSettings,
         to: &str,
         code: &str,
+        purpose: CodeUse,
         expires_minutes: u64,
     ) -> Result<(), String> {
         match self {
             Self::Disabled => Err("email delivery is not configured".into()),
-            Self::Enabled(mailer) => mailer.send_otp(smtp, to, code, expires_minutes).await,
+            Self::Enabled(mailer) => {
+                mailer
+                    .send_otp(smtp, to, code, purpose, expires_minutes)
+                    .await
+            }
         }
     }
 }

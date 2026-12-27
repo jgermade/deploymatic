@@ -709,7 +709,6 @@ pub(crate) const ADMIN_JS: &str = r#"
         const publicKey = prepareRequestOptions(startData.options.publicKey);
         const assertion = await navigator.credentials.get({ publicKey: publicKey });
         const payload = {
-          challenge_id: startData.challenge_id,
           credential: {
             id: assertion.id,
             rawId: bytesToB64url(assertion.rawId),
@@ -770,7 +769,6 @@ pub(crate) const ADMIN_JS: &str = r#"
         const publicKey = prepareCreationOptions(startData.options.publicKey);
         const credential = await navigator.credentials.create({ publicKey: publicKey });
         const payload = {
-          challenge_id: startData.challenge_id,
           name: name,
           credential: {
             id: credential.id,

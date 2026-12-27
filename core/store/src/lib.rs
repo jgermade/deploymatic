@@ -3,6 +3,8 @@
 //!
 //! The API is synchronous; async callers should run it on a blocking thread.
 
+mod sessions;
+
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -10,7 +12,9 @@ use deploymatic_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 7;
+pub use sessions::{AdminSession, NextToken, SessionDevice};
+
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -176,6 +180,44 @@ CREATE TABLE managed_projects (
 );
 ";
 
+/// Admin sign-in handled by passgate: users get a numeric ID that is never reused and a
+/// WebAuthn user handle, sessions can be bound to a device key, and codes no longer live
+/// here. Open sessions end (they have no place in the new table); users and passkeys stay.
+const SCHEMA_V8: &str = "
+CREATE TABLE admin_users_v8 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    email           TEXT    NOT NULL UNIQUE,
+    role            TEXT    NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+    created_at      INTEGER NOT NULL,
+    created_by      TEXT,
+    webauthn_handle TEXT    UNIQUE
+);
+INSERT INTO admin_users_v8 (email, role, created_at, created_by)
+    SELECT email, role, created_at, created_by FROM admin_users ORDER BY created_at, email;
+DROP TABLE admin_users;
+ALTER TABLE admin_users_v8 RENAME TO admin_users;
+
+DROP TABLE IF EXISTS admin_otps;
+DROP TABLE IF EXISTS admin_sessions;
+CREATE TABLE admin_sessions (
+    id                    TEXT    PRIMARY KEY,
+    token_hash            TEXT    NOT NULL UNIQUE,
+    user_id               INTEGER NOT NULL,
+    csrf_token            TEXT    NOT NULL,
+    created_at            INTEGER NOT NULL,
+    expires_at            INTEGER NOT NULL,
+    ends_at               INTEGER NOT NULL,
+    prev_token_hash       TEXT,
+    prev_token_expires_at INTEGER NOT NULL DEFAULT 0,
+    dbsc_id               TEXT    UNIQUE,
+    dbsc_key              BLOB,
+    dbsc_alg              TEXT
+);
+CREATE INDEX admin_sessions_user ON admin_sessions (user_id);
+CREATE INDEX admin_sessions_ends ON admin_sessions (ends_at);
+CREATE INDEX admin_sessions_prev ON admin_sessions (prev_token_hash);
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -306,28 +348,6 @@ pub struct DenialRecord {
     pub reason: String,
 }
 
-/// An unconsumed one-time login code for an admin email.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdminOtpRecord {
-    pub id: i64,
-    pub email: String,
-    pub code_salt: String,
-    pub code_hash: String,
-    pub attempts: i64,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
-
-/// An active admin session (indexed by SHA-256 hash of the session cookie).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdminSession {
-    pub token_hash: String,
-    pub email: String,
-    pub csrf_token: String,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
-
 /// A registered WebAuthn passkey belonging to an admin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdminPasskeyRecord {
@@ -351,6 +371,8 @@ pub struct AdminPasskeyRecord {
 /// An admin panel user with a role (`owner`, `admin`, or `member`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdminUser {
+    /// Never reused, also after the user is deleted.
+    pub id: i64,
     pub email: String,
     pub role: AdminRole,
     pub created_at: i64,
@@ -414,15 +436,24 @@ fn passkey_record(row: &Row<'_>) -> rusqlite::Result<AdminPasskeyRecord> {
     })
 }
 
-fn admin_user_row(row: &Row<'_>) -> rusqlite::Result<(String, String, i64, Option<String>)> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+type AdminUserRow = (String, String, i64, Option<String>, i64);
+
+fn admin_user_row(row: &Row<'_>) -> rusqlite::Result<AdminUserRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+    ))
 }
 
 fn with_role(
-    (email, role, created_at, created_by): (String, String, i64, Option<String>),
+    (email, role, created_at, created_by, id): AdminUserRow,
 ) -> Result<AdminUser, StoreError> {
     let role = AdminRole::parse(&role).ok_or(StoreError::InvalidRole(role))?;
     Ok(AdminUser {
+        id,
         email,
         role,
         created_at,
@@ -469,40 +500,45 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             4 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             5 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             6 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V7} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            7 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V8} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -776,137 +812,7 @@ impl Store {
             .query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))?)
     }
 
-    // --- Admin OTPs --------------------------------------------------------
-
-    /// Stores a new one-time login code for `email`, invalidating any earlier
-    /// unconsumed code for the same address and purging expired entries.
-    pub fn create_admin_otp(
-        &self,
-        email: &str,
-        code_salt: &str,
-        code_hash: &str,
-        created_at: i64,
-        expires_at: i64,
-    ) -> Result<i64, StoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "DELETE FROM admin_otps WHERE expires_at < ?1",
-            params![created_at],
-        )?;
-        conn.execute(
-            "UPDATE admin_otps SET consumed_at = ?2 WHERE email = ?1 AND consumed_at IS NULL",
-            params![email, created_at],
-        )?;
-        conn.execute(
-            "INSERT INTO admin_otps (email, code_salt, code_hash, created_at, expires_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![email, code_salt, code_hash, created_at, expires_at],
-        )?;
-        Ok(conn.last_insert_rowid())
-    }
-
-    /// Returns the newest active (unconsumed and unexpired) OTP for `email`.
-    pub fn latest_active_admin_otp(
-        &self,
-        email: &str,
-        now: i64,
-    ) -> Result<Option<AdminOtpRecord>, StoreError> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT id, email, code_salt, code_hash, attempts, created_at, expires_at \
-                 FROM admin_otps \
-                 WHERE email = ?1 AND consumed_at IS NULL AND expires_at > ?2 \
-                 ORDER BY id DESC LIMIT 1",
-                params![email, now],
-                |row| {
-                    Ok(AdminOtpRecord {
-                        id: row.get(0)?,
-                        email: row.get(1)?,
-                        code_salt: row.get(2)?,
-                        code_hash: row.get(3)?,
-                        attempts: row.get(4)?,
-                        created_at: row.get(5)?,
-                        expires_at: row.get(6)?,
-                    })
-                },
-            )
-            .optional()?)
-    }
-
-    /// Increments the failed-attempt counter on an OTP and returns the new count.
-    pub fn increment_admin_otp_attempts(&self, id: i64) -> Result<i64, StoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE admin_otps SET attempts = attempts + 1 WHERE id = ?1",
-            params![id],
-        )?;
-        Ok(conn.query_row(
-            "SELECT attempts FROM admin_otps WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// Atomically marks an OTP as consumed. Returns `true` if it had not been consumed yet.
-    pub fn consume_admin_otp(&self, id: i64, now: i64) -> Result<bool, StoreError> {
-        let changed = self.conn().execute(
-            "UPDATE admin_otps SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
-            params![id, now],
-        )?;
-        Ok(changed == 1)
-    }
-
-    // --- Admin sessions ----------------------------------------------------
-
-    /// Inserts a new admin session and purges expired sessions.
-    pub fn create_admin_session(&self, session: &AdminSession) -> Result<(), StoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "DELETE FROM admin_sessions WHERE expires_at <= ?1",
-            params![session.created_at],
-        )?;
-        conn.execute(
-            "INSERT INTO admin_sessions (token_hash, email, csrf_token, created_at, expires_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                session.token_hash,
-                session.email,
-                session.csrf_token,
-                session.created_at,
-                session.expires_at,
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn get_admin_session(&self, token_hash: &str) -> Result<Option<AdminSession>, StoreError> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT token_hash, email, csrf_token, created_at, expires_at \
-                 FROM admin_sessions WHERE token_hash = ?1",
-                params![token_hash],
-                |row| {
-                    Ok(AdminSession {
-                        token_hash: row.get(0)?,
-                        email: row.get(1)?,
-                        csrf_token: row.get(2)?,
-                        created_at: row.get(3)?,
-                        expires_at: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?)
-    }
-
-    pub fn delete_admin_session(&self, token_hash: &str) -> Result<(), StoreError> {
-        self.conn().execute(
-            "DELETE FROM admin_sessions WHERE token_hash = ?1",
-            params![token_hash],
-        )?;
-        Ok(())
-    }
+    // --- Admin sessions (the rest in `sessions.rs`) ------------------------
 
     /// Stores the chosen session lifetime (`None` forgets it, so the configured
     /// `configured_secs` applies) and shortens sessions that would outlive it.
@@ -933,8 +839,9 @@ impl Store {
         }
         let ttl = chosen_secs.map_or(configured_secs, i64::from);
         tx.execute(
-            "UPDATE admin_sessions SET expires_at = created_at + ?1 \
-             WHERE expires_at > created_at + ?1",
+            "UPDATE admin_sessions SET ends_at = created_at + ?1, \
+             expires_at = MIN(expires_at, created_at + ?1) \
+             WHERE ends_at > created_at + ?1",
             params![ttl],
         )?;
         tx.commit()?;
@@ -1061,7 +968,7 @@ impl Store {
     pub fn get_admin_user(&self, email: &str) -> Result<Option<AdminUser>, StoreError> {
         self.conn()
             .query_row(
-                "SELECT email, role, created_at, created_by FROM admin_users WHERE email = ?1",
+                "SELECT email, role, created_at, created_by, id FROM admin_users WHERE email = ?1",
                 params![email],
                 admin_user_row,
             )
@@ -1074,7 +981,7 @@ impl Store {
     pub fn list_admin_users(&self) -> Result<Vec<AdminUser>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT email, role, created_at, created_by FROM admin_users \
+            "SELECT email, role, created_at, created_by, id FROM admin_users \
              ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, email ASC",
         )?;
         let rows = stmt.query_map([], admin_user_row)?;
@@ -1157,7 +1064,7 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes an admin user along with their active sessions, OTPs, and passkeys.
+    /// Deletes an admin user along with their active sessions and passkeys.
     /// Refuses to delete the last remaining `owner`.
     pub fn delete_admin_user(&self, email: &str) -> Result<(), StoreError> {
         let mut conn = self.conn();
@@ -1182,14 +1089,14 @@ impl Store {
             }
         }
         tx.execute(
-            "DELETE FROM admin_sessions WHERE email = ?1",
+            "DELETE FROM admin_sessions \
+             WHERE user_id = (SELECT id FROM admin_users WHERE email = ?1)",
             params![email],
         )?;
         tx.execute(
             "DELETE FROM admin_passkeys WHERE email = ?1",
             params![email],
         )?;
-        tx.execute("DELETE FROM admin_otps WHERE email = ?1", params![email])?;
         tx.execute("DELETE FROM admin_users WHERE email = ?1", params![email])?;
         tx.commit()?;
         Ok(())
@@ -1214,8 +1121,9 @@ impl Store {
             return Err(StoreError::SetupAlreadyCompleted);
         }
         tx.execute(
-            "INSERT OR REPLACE INTO admin_users (email, role, created_at, created_by) \
-             VALUES (?1, 'owner', ?2, NULL)",
+            "INSERT INTO admin_users (email, role, created_at, created_by) \
+             VALUES (?1, 'owner', ?2, NULL) \
+             ON CONFLICT (email) DO UPDATE SET role = 'owner'",
             params![owner_email, now],
         )?;
         tx.execute(

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deploymatic::{
-    App, Backends, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, SmtpSettings, TargetRunner,
-    router,
+    App, Backends, CodeUse, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, SmtpSettings,
+    TargetRunner, router,
 };
 use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
 use deploymatic_config::{AdminRole, Config, Target};
@@ -18,6 +18,9 @@ use jsonwebtoken::jwk::JwkSet;
 use reqwest::StatusCode;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
+
+#[path = "admin/signin.rs"]
+mod signin;
 
 const JWK: &str = include_str!("../../core/oidc/tests/fixtures/test-only-rsa-a.jwk.json");
 
@@ -185,6 +188,7 @@ impl Mailer for FakeMailer {
         smtp: &SmtpSettings,
         to: &str,
         code: &str,
+        _purpose: CodeUse,
         _expires_minutes: u64,
     ) -> Result<(), String> {
         if smtp.host == "broken.invalid" {
@@ -334,23 +338,28 @@ async fn post_form(
     req.send().await.expect("post form")
 }
 
-/// Logs in via email OTP and returns `(cookie_header, csrf_token)`.
-async fn login_with_otp(h: &AdminHarness, email: &str) -> (String, String) {
-    let req_res = post_form(h, "/auth/otp/request", None, &[("email", email)]).await;
-    assert_eq!(req_res.status(), StatusCode::SEE_OTHER);
+/// Asks for a sign-in code and uses it, as one browser would. Returns the final answer.
+async fn sign_in_with_code(h: &AdminHarness, email: &str) -> reqwest::Response {
+    let asked = post_form(h, "/auth/otp/request", None, &[("email", email)]).await;
+    assert_eq!(asked.status(), StatusCode::SEE_OTHER);
+    let flow = extract_cookie_header(&asked).expect("flow cookie");
     let code = h
         .app
         .mailer
         .last_code(&email.to_ascii_lowercase())
         .expect("otp email sent");
-
-    let verify_res = post_form(
+    post_form(
         h,
         "/auth/otp/verify",
-        None,
+        Some(&flow),
         &[("email", email), ("code", &code)],
     )
-    .await;
+    .await
+}
+
+/// Logs in via email OTP and returns `(cookie_header, csrf_token)`.
+async fn login_with_otp(h: &AdminHarness, email: &str) -> (String, String) {
+    let verify_res = sign_in_with_code(h, email).await;
     assert_eq!(verify_res.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         verify_res
@@ -376,6 +385,112 @@ async fn login_with_otp(h: &AdminHarness, email: &str) -> (String, String) {
         .expect("csrf_token in /api/admin/state")
         .to_owned();
     (cookie, csrf)
+}
+
+/// A session after confirming a change by email, with the token to make the change.
+struct Confirmed {
+    cookie: String,
+    csrf: String,
+    token: String,
+}
+
+/// Confirms a sensitive change with a code sent to the account.
+async fn confirm_by_email(h: &AdminHarness, email: &str, cookie: &str, csrf: &str) -> Confirmed {
+    let post = |path: &str, cookie: &str, body: Value| {
+        h.http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, cookie)
+            .header("x-csrf-token", csrf)
+            .json(&body)
+            .send()
+    };
+    let start = post("/api/admin/confirm/email/start", cookie, json!({}))
+        .await
+        .expect("confirm start");
+    assert_eq!(start.status(), StatusCode::OK);
+    let flow = extract_cookie_header(&start).expect("flow cookie");
+    let code = h.app.mailer.last_code(email).expect("code");
+    let done = post(
+        "/api/admin/confirm/email/finish",
+        &format!("{cookie}; {flow}"),
+        json!({ "code": code }),
+    )
+    .await
+    .expect("confirm finish");
+    assert_eq!(done.status(), StatusCode::OK);
+    confirmed(done).await
+}
+
+async fn confirmed(done: reqwest::Response) -> Confirmed {
+    let cookie = done
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .find(|c| c.starts_with("deploymatic_session="))
+        .expect("rotated session")
+        .to_owned();
+    let csrf = done.headers()["x-csrf-token"]
+        .to_str()
+        .expect("csrf")
+        .to_owned();
+    let body: Value = done.json().await.expect("json");
+    Confirmed {
+        cookie,
+        csrf,
+        token: body["token"].as_str().expect("token").to_owned(),
+    }
+}
+
+/// [`post_form`] of a change confirmed by email. Updates the session in place.
+async fn post_form_confirmed(
+    h: &AdminHarness,
+    path: &str,
+    email: &str,
+    (cookie, csrf): (&mut String, &mut String),
+    pairs: &[(&str, &str)],
+) -> reqwest::Response {
+    let c = confirm_by_email(h, email, cookie, csrf).await;
+    let mut all = vec![("csrf_token", c.csrf.as_str())];
+    all.extend_from_slice(pairs);
+    let res = h
+        .http
+        .post(format!("{}{path}", h.base))
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .header(reqwest::header::COOKIE, &c.cookie)
+        .header("x-step-up-token", &c.token)
+        .body(form_body(&all))
+        .send()
+        .await
+        .expect("post form");
+    (*cookie, *csrf) = (c.cookie, c.csrf);
+    res
+}
+
+/// A JSON change confirmed by email. Updates the session in place.
+async fn post_json_confirmed(
+    h: &AdminHarness,
+    path: &str,
+    email: &str,
+    (cookie, csrf): (&mut String, &mut String),
+    body: Value,
+) -> reqwest::Response {
+    let c = confirm_by_email(h, email, cookie, csrf).await;
+    let res = h
+        .http
+        .post(format!("{}{path}", h.base))
+        .header(reqwest::header::COOKIE, &c.cookie)
+        .header("x-csrf-token", &c.csrf)
+        .header("x-step-up-token", &c.token)
+        .json(&body)
+        .send()
+        .await
+        .expect("post json");
+    (*cookie, *csrf) = (c.cookie, c.csrf);
+    res
 }
 
 // --- Tests -----------------------------------------------------------------
@@ -513,12 +628,24 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let code = h.app.mailer.last_code("ops@example.com").expect("code");
     assert_eq!(code.len(), 6);
+    let flow = extract_cookie_header(&res).expect("flow cookie");
 
-    let wrong = post_form(
+    // The code only works in the browser that asked for it.
+    let elsewhere = post_form(
         &h,
         "/auth/otp/verify",
         None,
-        &[("email", "ops@example.com"), ("code", "000000")],
+        &[("email", "ops@example.com"), ("code", &code)],
+    )
+    .await;
+    assert!(extract_cookie_header(&elsewhere).is_none());
+
+    let wrong_code = if code == "000000" { "111111" } else { "000000" };
+    let wrong = post_form(
+        &h,
+        "/auth/otp/verify",
+        Some(&flow),
+        &[("email", "ops@example.com"), ("code", wrong_code)],
     )
     .await;
     assert!(extract_cookie_header(&wrong).is_none());
@@ -526,7 +653,7 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     let ok = post_form(
         &h,
         "/auth/otp/verify",
-        None,
+        Some(&flow),
         &[("email", "ops@example.com"), ("code", &code)],
     )
     .await;
@@ -536,7 +663,7 @@ async fn otp_login_security_dashboard_csrf_and_logout() {
     let replay = post_form(
         &h,
         "/auth/otp/verify",
-        None,
+        Some(&flow),
         &[("email", "ops@example.com"), ("code", &code)],
     )
     .await;
@@ -763,7 +890,7 @@ async fn admin_can_cancel_queued_deploy() {
 #[tokio::test]
 async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
     let h = start_admin(0).await;
-    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (mut cookie, mut csrf) = login_with_otp(&h, "ops@example.com").await;
 
     // Passkey login start rejects unknown email and accounts without passkeys.
     let unauth = h
@@ -794,17 +921,29 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
         .expect("reg start no csrf");
     assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 
-    let reg_start = h
+    // It must be confirmed too, and the answer says how.
+    let unconfirmed = h
         .http
         .post(format!("{}/passkeys/register/start", h.base))
         .header(reqwest::header::COOKIE, &cookie)
         .header("x-csrf-token", &csrf)
         .send()
         .await
-        .expect("reg start ok");
+        .expect("reg start unconfirmed");
+    assert_eq!(unconfirmed.status(), StatusCode::FORBIDDEN);
+    let body: Value = unconfirmed.json().await.expect("json");
+    assert_eq!(body["confirm"], json!(["email_otp"]));
+
+    let reg_start = post_json_confirmed(
+        &h,
+        "/passkeys/register/start",
+        "ops@example.com",
+        (&mut cookie, &mut csrf),
+        json!({}),
+    )
+    .await;
     assert_eq!(reg_start.status(), StatusCode::OK);
     let body: Value = reg_start.json().await.expect("json");
-    assert!(body["challenge_id"].as_str().is_some());
     assert_eq!(body["options"]["publicKey"]["rp"]["id"], "localhost");
     assert_eq!(body["options"]["publicKey"]["rp"]["name"], "DeployMatic");
     assert_eq!(
@@ -847,11 +986,12 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
         )
         .expect("insert own");
 
-    let _ = post_form(
+    let _ = post_form_confirmed(
         &h,
         &format!("/passkeys/{other_pk}/delete"),
-        Some(&cookie),
-        &[("csrf_token", csrf.as_str())],
+        "ops@example.com",
+        (&mut cookie, &mut csrf),
+        &[],
     )
     .await;
     assert_eq!(
@@ -908,11 +1048,12 @@ async fn passkey_endpoints_enforce_auth_csrf_and_ownership() {
     assert_eq!(own["created_device"], "Chrome on macOS");
     assert!(own["last_used_device"].is_null());
 
-    let _ = post_form(
+    let _ = post_form_confirmed(
         &h,
         &format!("/passkeys/{own_pk}/delete"),
-        Some(&cookie),
-        &[("csrf_token", csrf.as_str())],
+        "ops@example.com",
+        (&mut cookie, &mut csrf),
+        &[],
     )
     .await;
     assert!(
@@ -1138,7 +1279,7 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
     let h = start_admin(0).await;
 
     // Owner (`ops@example.com`) signs in and adds a `member` via `/users/add`.
-    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (mut owner_cookie, mut owner_csrf) = login_with_otp(&h, "ops@example.com").await;
     let owner_users = h
         .http
         .get(format!("{}/users/", h.base))
@@ -1148,15 +1289,12 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
         .expect("get /users");
     assert_eq!(owner_users.status(), StatusCode::OK);
 
-    let add_member = post_form(
+    let add_member = post_form_confirmed(
         &h,
         "/users/add",
-        Some(&owner_cookie),
-        &[
-            ("csrf_token", owner_csrf.as_str()),
-            ("email", "viewer@example.com"),
-            ("role", "member"),
-        ],
+        "ops@example.com",
+        (&mut owner_cookie, &mut owner_csrf),
+        &[("email", "viewer@example.com"), ("role", "member")],
     )
     .await;
     assert_eq!(add_member.status(), StatusCode::SEE_OTHER);
@@ -1171,14 +1309,12 @@ async fn rbac_enforces_owner_admin_and_member_permissions() {
     );
 
     // Owner cannot remove or demote themselves when they are the last owner.
-    let del_last = post_form(
+    let del_last = post_form_confirmed(
         &h,
         "/users/delete",
-        Some(&owner_cookie),
-        &[
-            ("csrf_token", owner_csrf.as_str()),
-            ("email", "ops@example.com"),
-        ],
+        "ops@example.com",
+        (&mut owner_cookie, &mut owner_csrf),
+        &[("email", "ops@example.com")],
     )
     .await;
     assert_eq!(del_last.status(), StatusCode::SEE_OTHER);
@@ -1688,7 +1824,7 @@ async fn admin_json_api_lifecycle() {
         .await
         .expect("setup verify");
     assert_eq!(ok_ver.status(), StatusCode::OK);
-    let cookie = extract_cookie_header(&ok_ver).expect("session cookie");
+    let mut cookie = extract_cookie_header(&ok_ver).expect("session cookie");
 
     // 2. Authenticated state returns user + csrf_token.
     let state: serde_json::Value = h
@@ -1704,7 +1840,7 @@ async fn admin_json_api_lifecycle() {
     assert_eq!(state["setup_mode"], false);
     assert_eq!(state["user"]["email"], "owner@example.com");
     assert_eq!(state["user"]["role"], "owner");
-    let csrf = state["user"]["csrf_token"]
+    let mut csrf = state["user"]["csrf_token"]
         .as_str()
         .expect("csrf_token")
         .to_owned();
@@ -1734,48 +1870,44 @@ async fn admin_json_api_lifecycle() {
         .expect("add user without csrf");
     assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 
-    let add_user = h
-        .http
-        .post(format!("{}/api/admin/users", h.base))
-        .header(reqwest::header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .json(&serde_json::json!({ "email": "dev@example.com", "role": "member" }))
-        .send()
-        .await
-        .expect("add user");
+    let add_user = post_json_confirmed(
+        &h,
+        "/api/admin/users",
+        "owner@example.com",
+        (&mut cookie, &mut csrf),
+        json!({ "email": "dev@example.com", "role": "member" }),
+    )
+    .await;
     assert_eq!(add_user.status(), StatusCode::OK);
 
-    let promote = h
-        .http
-        .post(format!("{}/api/admin/users/role", h.base))
-        .header(reqwest::header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .json(&serde_json::json!({ "email": "dev@example.com", "role": "admin" }))
-        .send()
-        .await
-        .expect("promote user");
+    let promote = post_json_confirmed(
+        &h,
+        "/api/admin/users/role",
+        "owner@example.com",
+        (&mut cookie, &mut csrf),
+        json!({ "email": "dev@example.com", "role": "admin" }),
+    )
+    .await;
     assert_eq!(promote.status(), StatusCode::OK);
 
-    let delete_last_owner = h
-        .http
-        .post(format!("{}/api/admin/users/delete", h.base))
-        .header(reqwest::header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .json(&serde_json::json!({ "email": "owner@example.com" }))
-        .send()
-        .await
-        .expect("delete last owner");
+    let delete_last_owner = post_json_confirmed(
+        &h,
+        "/api/admin/users/delete",
+        "owner@example.com",
+        (&mut cookie, &mut csrf),
+        json!({ "email": "owner@example.com" }),
+    )
+    .await;
     assert_eq!(delete_last_owner.status(), StatusCode::CONFLICT);
 
-    let delete_dev = h
-        .http
-        .post(format!("{}/api/admin/users/delete", h.base))
-        .header(reqwest::header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .json(&serde_json::json!({ "email": "dev@example.com" }))
-        .send()
-        .await
-        .expect("delete dev");
+    let delete_dev = post_json_confirmed(
+        &h,
+        "/api/admin/users/delete",
+        "owner@example.com",
+        (&mut cookie, &mut csrf),
+        json!({ "email": "dev@example.com" }),
+    )
+    .await;
     assert_eq!(delete_dev.status(), StatusCode::OK);
 
     // 5. Settings GET & POST.
@@ -1826,6 +1958,7 @@ async fn admin_json_api_lifecycle() {
         .await
         .expect("otp request");
     assert_eq!(otp_req.status(), StatusCode::OK);
+    let flow = extract_cookie_header(&otp_req).expect("flow cookie");
     let login_code = h
         .app
         .mailer
@@ -1835,6 +1968,7 @@ async fn admin_json_api_lifecycle() {
     let otp_ver = h
         .http
         .post(format!("{}/api/admin/auth/otp/verify", h.base))
+        .header(reqwest::header::COOKIE, &flow)
         .json(&serde_json::json!({ "email": "owner@example.com", "code": login_code }))
         .send()
         .await
@@ -2009,18 +2143,17 @@ async fn config_management_and_audit_log_records_actor_role_and_redacts_secrets(
 #[tokio::test]
 async fn manual_dispatch_enforces_rbac_validates_version_runs_pipeline_and_audits() {
     let h = start_admin(0).await;
-    let (owner_cookie, owner_csrf) = login_with_otp(&h, "ops@example.com").await;
+    let (mut owner_cookie, mut owner_csrf) = login_with_otp(&h, "ops@example.com").await;
 
     // Add a member user to verify RBAC blocks manual dispatch for members.
-    let add_member = h
-        .http
-        .post(format!("{}/api/admin/users", h.base))
-        .header(reqwest::header::COOKIE, &owner_cookie)
-        .header("x-csrf-token", &owner_csrf)
-        .json(&json!({ "email": "viewer@example.com", "role": "member" }))
-        .send()
-        .await
-        .expect("add member");
+    let add_member = post_json_confirmed(
+        &h,
+        "/api/admin/users",
+        "ops@example.com",
+        (&mut owner_cookie, &mut owner_csrf),
+        json!({ "email": "viewer@example.com", "role": "member" }),
+    )
+    .await;
     assert_eq!(add_member.status(), StatusCode::OK);
     let (member_cookie, member_csrf) = login_with_otp(&h, "viewer@example.com").await;
 
@@ -4222,6 +4355,7 @@ async fn passkey_sign_in_without_email_reveals_no_account() {
         .await
         .expect("discoverable start");
     assert_eq!(start.status(), StatusCode::OK);
+    let ceremony = extract_cookie_header(&start).expect("ceremony cookie");
     let body: Value = start.json().await.expect("json");
     let pk = &body["options"]["publicKey"];
     assert!(
@@ -4231,14 +4365,13 @@ async fn passkey_sign_in_without_email_reveals_no_account() {
         "{pk}"
     );
     assert_eq!(pk["userVerification"], "required");
-    let challenge_id = body["challenge_id"].as_str().expect("challenge id");
 
     // A credential nobody registered (bad user handle) is rejected.
     let finish = h
         .http
         .post(format!("{}/auth/passkey/finish", h.base))
+        .header(reqwest::header::COOKIE, &ceremony)
         .json(&json!({
-            "challenge_id": challenge_id,
             "credential": {
                 "id": "AAAA",
                 "rawId": "AAAA",
@@ -4256,14 +4389,19 @@ async fn passkey_sign_in_without_email_reveals_no_account() {
         .await
         .expect("finish");
     assert_eq!(finish.status(), StatusCode::UNAUTHORIZED);
-    assert!(finish.headers().get(reqwest::header::SET_COOKIE).is_none());
+    let cleared = finish.headers()[reqwest::header::SET_COOKIE]
+        .to_str()
+        .expect("cookie");
+    assert!(
+        cleared.starts_with("deploymatic_session-passkey=;"),
+        "{cleared}"
+    );
 
-    // The challenge is single-use.
+    // Without the cookie of a sign-in under way there is nothing to finish.
     let again = h
         .http
         .post(format!("{}/auth/passkey/finish", h.base))
         .json(&json!({
-            "challenge_id": challenge_id,
             "credential": {
                 "id": "AAAA", "rawId": "AAAA", "type": "public-key",
                 "response": { "authenticatorData": "AAAA", "clientDataJSON": "AAAA", "signature": "AAAA", "userHandle": null },
@@ -4582,27 +4720,13 @@ async fn owner_chooses_the_session_duration() {
     assert_eq!(session().await["ttl_secs"], 86_400);
 
     // The next sign-in gets it, in the cookie and in the stored session.
-    let sign_in = |email: &'static str| {
-        let h = &h;
-        async move {
-            post_form(h, "/auth/otp/request", None, &[("email", email)]).await;
-            let code = h.app.mailer.last_code(email).expect("code");
-            post_form(
-                h,
-                "/auth/otp/verify",
-                None,
-                &[("email", email), ("code", &code)],
-            )
-            .await
-        }
-    };
     let set_cookie = |res: &reqwest::Response| {
         res.headers()[reqwest::header::SET_COOKIE]
             .to_str()
             .expect("cookie")
             .to_owned()
     };
-    let res = sign_in("second@example.com").await;
+    let res = sign_in_with_code(&h, "second@example.com").await;
     assert!(set_cookie(&res).contains("Max-Age=86400"));
     let new_cookie = extract_cookie_header(&res).expect("session cookie");
     let token = new_cookie.split_once('=').expect("pair").1;
@@ -4637,6 +4761,6 @@ async fn owner_chooses_the_session_duration() {
         .store
         .set_admin_setting("session_ttl_secs", "999999999", 0)
         .expect("set");
-    let res = sign_in("second@example.com").await;
+    let res = sign_in_with_code(&h, "second@example.com").await;
     assert!(set_cookie(&res).contains("Max-Age=3600"));
 }

@@ -16,7 +16,7 @@ use oci_client::{Client, Reference};
 use regex::Regex;
 use serde_json::json;
 
-pub use cosign::CosignVerifier;
+pub use cosign::{CosignVerifier, TempDockerConfig};
 pub use deploymatic_config::CosignIdentity;
 
 #[derive(Debug, thiserror::Error)]
@@ -127,6 +127,17 @@ impl RegistryCredentials {
             Some(cred) => RegistryAuth::Basic(cred.username.clone(), cred.password.clone()),
             None => RegistryAuth::Anonymous,
         }
+    }
+
+    /// Writes the credentials for `image`'s registry, if configured, to a temporary
+    /// Docker `config.json` for a helper program (cosign, helm).
+    pub fn docker_config_for_image(
+        &self,
+        image: &str,
+    ) -> Result<Option<TempDockerConfig>, std::io::Error> {
+        self.docker_config_json_for_image(image)
+            .map(|json| TempDockerConfig::create(&json))
+            .transpose()
     }
 
     /// Builds a minimal Docker `config.json` containing credentials for `image`'s

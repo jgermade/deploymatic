@@ -82,7 +82,11 @@ and `/bin`, not `PATH`.
 - **kubernetes** — runs `kubectl set image <workload> <container>=<image@digest>`
   and waits for `kubectl rollout status`.
 - **helm** — runs `helm upgrade --install --atomic --wait` pinning `<image@digest>`
-  and/or `<digest>` via `--set-string`.
+  and/or `<digest>` via `--set-string`. For an `oci://` chart, `chart_version` pins its
+  version (`{{version}}`, `{{version_number}}` or a fixed one; unset, the newest is used)
+  and the `registries` credentials log in to a private one. `reuse_values: true` upgrades
+  an existing release keeping the values it was installed with (without it, only
+  `values_files` and the chart's defaults apply) and never installs a new one.
 
 ## Install
 
@@ -145,6 +149,17 @@ Sessions last 8 hours from sign-in, or `admin.session_ttl_secs`. An owner can ch
 another duration under Admin → Settings (1, 8 or 24 hours, 7 or 30 days), which takes
 precedence over the file; choosing the "server default" goes back to it. A shorter
 duration also applies to sessions already open.
+
+Signing in is by email code or passkey, handled by
+[passgate](https://github.com/jgermade/passgate). A code only works in the browser that
+asked for it. In browsers with Device Bound Session Credentials (Chrome, on devices that
+support them), the session is tied to the device: its cookie lasts 10 minutes, the
+browser renews it with a key that does not leave the device, and a copied cookie soon
+stops working. In the others the cookie lasts as long as the session.
+
+Adding or removing a passkey and adding, changing or removing users ask to confirm it is
+you, with a passkey or an emailed code, just before the change. So do the email settings,
+once the account has a passkey. Updating the server needs a passkey.
 
 `deploymatic --version` prints the running version. The admin panel shows it too, and
 checks the latest GitHub release every 12 hours (only the public `releases/latest`

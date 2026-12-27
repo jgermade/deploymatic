@@ -708,6 +708,38 @@ fn kubernetes_and_helm_target_validation() {
             "projects.app.environments.prod.target.set_version",
         ]
     );
+
+    let helm_chart = |lines: &str| {
+        with(
+            "          type: script\n          command: [/usr/local/bin/deploy, app]",
+            &format!(
+                "          type: helm\n          release: my-app\n          namespace: prod\n          set_digest: image.digest\n{lines}"
+            ),
+        )
+    };
+    for version in ["{{version}}", "{{version_number}}", "1.2.3", "1.2.3-rc.1"] {
+        Config::from_yaml(&helm_chart(&format!(
+            "          chart: oci://ghcr.io/owner/charts/app\n          reuse_values: true\n          chart_version: '{version}'"
+        )))
+        .unwrap_or_else(|e| panic!("{version}: {e}"));
+    }
+    for version in [
+        "", "latest", ">=1.0.0", "1.2", "1.2.x", "^1.2.3", "--devel", "{{sha}}",
+    ] {
+        assert_eq!(
+            invalid_paths(&helm_chart(&format!(
+                "          chart: oci://ghcr.io/owner/charts/app\n          chart_version: '{version}'"
+            ))),
+            ["projects.app.environments.prod.target.chart_version"],
+            "{version}"
+        );
+    }
+    assert_eq!(
+        invalid_paths(&helm_chart(
+            "          chart: /srv/charts/app\n          chart_version: 1.2.3"
+        )),
+        ["projects.app.environments.prod.target.chart_version"]
+    );
 }
 
 /// What `setup.sh` writes for a fresh install: no projects yet, so the server starts

@@ -38,15 +38,20 @@ static DOCKER_CONFIG_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Ephemeral `DOCKER_CONFIG` directory (`0700`) holding a `0600` `config.json`.
 /// Deleted automatically when dropped.
-struct TempDockerConfig {
+pub struct TempDockerConfig {
     dir: PathBuf,
 }
 
 impl TempDockerConfig {
-    fn create(config_json: &str) -> Result<Self, std::io::Error> {
+    /// The `config.json` file.
+    pub fn file(&self) -> PathBuf {
+        self.dir.join("config.json")
+    }
+
+    pub(crate) fn create(config_json: &str) -> Result<Self, std::io::Error> {
         let seq = DOCKER_CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "deploymatic-cosign-auth-{}-{seq}",
+            "deploymatic-registry-auth-{}-{seq}",
             std::process::id()
         ));
         let mut builder = std::fs::DirBuilder::new();
@@ -124,13 +129,10 @@ impl SignatureVerifier for CosignVerifier {
             message,
         };
 
-        let temp_auth = match self.credentials.docker_config_json_for_image(image) {
-            Some(json) => Some(
-                TempDockerConfig::create(&json)
-                    .map_err(|e| fail(format!("cannot create temporary DOCKER_CONFIG: {e}")))?,
-            ),
-            None => None,
-        };
+        let temp_auth = self
+            .credentials
+            .docker_config_for_image(image)
+            .map_err(|e| fail(format!("cannot create temporary DOCKER_CONFIG: {e}")))?;
 
         let mut command = Command::new(&self.binary);
         command

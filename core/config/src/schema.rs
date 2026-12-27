@@ -588,6 +588,14 @@ pub enum Target {
         namespace: String,
         /// Local absolute chart path or `oci://...` chart reference.
         chart: String,
+        /// Version of an `oci://` chart (`--version`): `{{version}}`, `{{version_number}}`
+        /// (without a leading `v`) or a fixed one. Unset: the newest chart.
+        #[serde(default)]
+        chart_version: Option<String>,
+        /// Keep the values the release was installed with (`--reset-then-reuse-values`).
+        /// The release must exist: it is upgraded, never installed.
+        #[serde(default)]
+        reuse_values: bool,
         /// Optional absolute paths to Helm values YAML files (`-f`).
         #[serde(default)]
         values_files: Vec<PathBuf>,

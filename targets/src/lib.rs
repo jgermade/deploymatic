@@ -22,6 +22,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use deploymatic_artifact::RegistryCredentials;
 use deploymatic_config::Target;
 
 pub use fetch::FetchSource;
@@ -248,6 +249,8 @@ pub struct Runner<A = Unavailable, S = Unavailable> {
     pub artifacts: A,
     /// S3/CloudFront access for the `s3` target.
     pub objects: S,
+    /// Credentials of private registries, for the `helm` target's `oci://` charts.
+    pub registries: RegistryCredentials,
 }
 
 impl Runner {
@@ -264,7 +267,13 @@ impl<A: ArtifactSource, S: ObjectStore> Runner<A, S> {
             timeouts: Timeouts::default(),
             artifacts,
             objects,
+            registries: RegistryCredentials::default(),
         }
+    }
+
+    pub fn with_registries(mut self, registries: RegistryCredentials) -> Self {
+        self.registries = registries;
+        self
     }
 }
 
@@ -402,6 +411,8 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                 release,
                 namespace,
                 chart,
+                chart_version,
+                reuse_values,
                 values_files,
                 set_image,
                 set_digest,
@@ -418,6 +429,8 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     release,
                     namespace,
                     chart,
+                    chart_version: chart_version.as_deref(),
+                    reuse_values: *reuse_values,
                     values_files,
                     set_image: set_image.as_deref(),
                     set_digest: set_digest.as_deref(),
@@ -425,7 +438,7 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     kubeconfig: kubeconfig.as_deref(),
                     context: context.as_deref(),
                 };
-                helm::run(helm_bin, &spec, job, timeout).await
+                helm::run(helm_bin, &spec, job, timeout, &self.registries).await
             }
         }
     }

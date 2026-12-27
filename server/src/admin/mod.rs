@@ -8,6 +8,7 @@
 
 mod api;
 mod config_api;
+mod gate;
 mod passkey_info;
 mod spa;
 mod ui;
@@ -17,11 +18,12 @@ pub(crate) use config_api::{
     github_release_api_auth, lookup_custom_webhook_secret, ui_channels_from_setting,
 };
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use axum::extract::{Form, Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -29,39 +31,34 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use deploymatic_artifact::Digest;
-use deploymatic_config::{AdminConfig, AdminRole, SmtpTls, is_valid_email};
+use deploymatic_config::{AdminConfig, AdminRole, Config, SmtpTls, is_valid_email};
 use deploymatic_policy::{
     AdminAction, AdminDenial, authorize_admin, authorize_admin_login, normalize_email,
 };
-use deploymatic_store::{
-    AdminSession, DeployFilter, NewDeploy, SESSION_TTL_SETTING, Status, StoreError,
-};
+use deploymatic_store::{DeployFilter, NewDeploy, Status, Store, StoreError};
+use passgate::AuthError;
+use passgate::UserStore as _;
+use passgate::axum::{handle_dbsc_refresh, handle_dbsc_register};
 use rand::RngExt as _;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
-use url::Url;
-use uuid::Uuid;
 use webauthn_rs::prelude::{
-    AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey,
-    Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn, WebauthnBuilder,
+    CreationChallengeResponse, PublicKeyCredential, RegisterPublicKeyCredential,
 };
 
+use crate::admin::gate::Confirm;
 use crate::admin::ui::{EnvironmentSummary, SetupView};
-use crate::mailer::{Mailer, SmtpSettings};
+use crate::mailer::{CodeUse, Mailer, SmtpSettings};
 use crate::pipeline::{self, Accepted};
 use crate::{App, Backends, db_time, now};
 
-const SESSION_COOKIE_NAME: &str = "deploymatic_session";
 const OTP_TTL_SECS: u64 = 600;
 const MAX_OTP_ATTEMPTS: i64 = 5;
-const CHALLENGE_TTL_SECS: u64 = 300;
-const MAX_PENDING_CHALLENGES: usize = 256;
-/// Sign-ins without an email are open to anyone, so they may hold at most this
-/// many of the pending ceremonies and never crowd out the others.
-const MAX_PENDING_DISCOVERABLE: usize = MAX_PENDING_CHALLENGES / 2;
+/// Sign-ins without an email are open to anyone, so only this many may start in the time
+/// their ceremonies are kept in memory.
+const ANONYMOUS_PASSKEY_STARTS: (u32, Duration) = (256, Duration::from_secs(300));
 const DASHBOARD_DEPLOY_LIMIT: u32 = 50;
 const DASHBOARD_DENIAL_LIMIT: u32 = 30;
 const MAX_PASSKEY_NAME_LEN: usize = 64;
@@ -73,8 +70,7 @@ const CSP_HEADER: &str = "default-src 'none'; script-src 'self'; style-src 'self
 
 /// Runtime state for the admin panel (only constructed when `config.admin` is `Some`).
 pub(crate) struct AdminState {
-    webauthn: Webauthn,
-    challenges: Mutex<HashMap<String, PendingChallenge>>,
+    gate: Arc<gate::Gate>,
     setup: Mutex<SetupState>,
 }
 
@@ -95,48 +91,21 @@ struct PendingSetup {
     expires_at: u64,
 }
 
-enum PendingCeremony {
-    Register {
-        email: String,
-        user_uuid: Uuid,
-        state: PasskeyRegistration,
-    },
-    Authenticate {
-        email: String,
-        state: PasskeyAuthentication,
-    },
-    /// A signed-in owner confirms an update to `version`.
-    ConfirmUpdate {
-        email: String,
-        version: crate::version::Version,
-        state: PasskeyAuthentication,
-    },
-    /// Passkey sign-in without an email: the credential names the user.
-    Discoverable { state: DiscoverableAuthentication },
-}
-
-struct PendingChallenge {
-    expires_at: u64,
-    ceremony: PendingCeremony,
-}
-
 /// User name and display name stored in a new passkey: `DeployMatic:<email>`.
 pub(crate) fn passkey_user_label(email: &str) -> String {
     format!("DeployMatic:{email}")
 }
 
 impl AdminState {
-    pub(crate) fn new(admin: &AdminConfig, has_owner: bool) -> Result<Self, String> {
-        let origin =
-            Url::parse(&admin.public_url).map_err(|e| format!("invalid admin.public_url: {e}"))?;
-        let webauthn = WebauthnBuilder::new(admin.rp_id(), &origin)
-            .map_err(|e| format!("cannot configure WebAuthn: {e}"))?
-            .rp_name("DeployMatic")
-            .build()
-            .map_err(|e| format!("cannot build WebAuthn engine: {e}"))?;
+    pub(crate) fn new<M: Mailer + 'static>(
+        admin: &AdminConfig,
+        has_owner: bool,
+        config: &Arc<RwLock<Arc<Config>>>,
+        store: &Arc<Store>,
+        mailer: &Arc<M>,
+    ) -> Result<Self, String> {
         Ok(Self {
-            webauthn,
-            challenges: Mutex::new(HashMap::new()),
+            gate: Arc::new(gate::build(&admin.public_url, config, store, mailer)?),
             setup: Mutex::new(SetupState {
                 active: !has_owner,
                 pending: None,
@@ -147,49 +116,18 @@ impl AdminState {
     pub(crate) fn is_setup_mode(&self) -> bool {
         self.setup.lock().unwrap_or_else(|e| e.into_inner()).active
     }
-
-    fn insert_challenge(
-        &self,
-        ceremony: PendingCeremony,
-        now: u64,
-    ) -> Result<String, &'static str> {
-        let mut map = self.challenges.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, v| v.expires_at > now);
-        if map.len() >= MAX_PENDING_CHALLENGES {
-            return Err("too many pending authentication ceremonies; try again shortly");
-        }
-        if matches!(ceremony, PendingCeremony::Discoverable { .. })
-            && map
-                .values()
-                .filter(|c| matches!(c.ceremony, PendingCeremony::Discoverable { .. }))
-                .count()
-                >= MAX_PENDING_DISCOVERABLE
-        {
-            return Err("too many pending passkey sign-ins; try again shortly");
-        }
-        let id = random_token_b64url(24);
-        map.insert(
-            id.clone(),
-            PendingChallenge {
-                expires_at: now.saturating_add(CHALLENGE_TTL_SECS),
-                ceremony,
-            },
-        );
-        Ok(id)
-    }
-
-    fn take_challenge(&self, id: &str, now: u64) -> Option<PendingCeremony> {
-        let mut map = self.challenges.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, v| v.expires_at > now);
-        map.remove(id)
-            .filter(|c| c.expires_at > now)
-            .map(|c| c.ceremony)
-    }
 }
 
 /// Mounts the admin panel routes at `/`.
-pub(crate) fn router<B: Backends>() -> Router<Arc<App<B>>> {
+pub(crate) fn router<B: Backends>(admin: &AdminState) -> Router<Arc<App<B>>> {
+    // Called by the browser itself, not by the page, to bind the session to the device and
+    // to renew its cookie.
+    let dbsc = Router::new()
+        .route("/auth/dbsc/register", post(handle_dbsc_register))
+        .route("/auth/dbsc/refresh", post(handle_dbsc_refresh))
+        .with_state(Arc::clone(&admin.gate));
     let base = Router::new()
+        .merge(dbsc)
         .route("/assets/{*path}", get(spa::asset))
         .route("/setup/start", post(setup_start::<B>))
         .route("/setup/verify", post(setup_verify::<B>))
@@ -293,7 +231,11 @@ fn html_response(body: String) -> Response {
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
-    with_security_headers((status, Json(json!({ "error": message }))).into_response())
+    json_error_response(status, json!({ "error": message }))
+}
+
+fn json_error_response(status: StatusCode, body: serde_json::Value) -> Response {
+    with_security_headers((status, Json(body)).into_response())
 }
 
 fn forbidden_response(message: &str) -> Response {
@@ -400,35 +342,6 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
-    for value in headers.get_all(COOKIE) {
-        let Ok(raw) = value.to_str() else {
-            continue;
-        };
-        for pair in raw.split(';') {
-            let trimmed = pair.trim();
-            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
-                && !val.is_empty()
-            {
-                return Some(val.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn build_session_cookie(token: &str, ttl_secs: u64, is_https: bool) -> String {
-    let secure = if is_https { "; Secure" } else { "" };
-    format!(
-        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={ttl_secs}{secure}"
-    )
-}
-
-fn clear_session_cookie(is_https: bool) -> String {
-    let secure = if is_https { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure}")
-}
-
 pub(crate) const INVALID_SETUP_TOKEN: &str = "Invalid or expired setup token. Generate a new one \
      in a terminal on the server with `deploymatic setup-token <config.yaml>`.";
 
@@ -451,8 +364,17 @@ fn is_setup_mode<B: Backends>(app: &App<B>) -> bool {
     app.admin.as_ref().is_some_and(AdminState::is_setup_mode)
 }
 
+/// The session of a request, already checked.
+struct PanelSession {
+    email: String,
+    csrf_token: String,
+    expires_at: i64,
+    inner: passgate::Session,
+    user: passgate::User,
+}
+
 struct AuthSession {
-    session: AdminSession,
+    session: Box<PanelSession>,
     role: AdminRole,
 }
 
@@ -474,19 +396,33 @@ async fn lookup_user_role<B: Backends>(app: &App<B>, email: &str) -> Option<Admi
         .map(|u| u.role)
 }
 
+/// The live session of the request's cookie, whatever its user may do.
+async fn open_session<B: Backends>(app: &App<B>, headers: &HeaderMap) -> Option<PanelSession> {
+    let gate = &app.admin.as_ref()?.gate;
+    let token = gate::read_cookie(headers, &gate.config().cookie_names().session)?;
+    let (inner, user) = match gate.authenticate_cookie(&token).await {
+        Ok(pair) => pair,
+        Err(AuthError::Unauthenticated) => return None,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read the session");
+            return None;
+        }
+    };
+    Some(PanelSession {
+        email: user.email.clone(),
+        csrf_token: inner.csrf_token.clone(),
+        expires_at: inner.expires_at,
+        inner,
+        user,
+    })
+}
+
 async fn load_session_for<B: Backends>(
     app: &App<B>,
     headers: &HeaderMap,
     action: AdminAction<'_>,
 ) -> SessionAuth {
-    let Some(raw_token) = extract_session_cookie(headers) else {
-        return SessionAuth::Unauthenticated;
-    };
-    let token_hash = sha256_hex(raw_token.as_bytes());
-    let Ok(Some(session)) = app
-        .with_store(move |s| s.get_admin_session(&token_hash))
-        .await
-    else {
+    let Some(session) = open_session(app, headers).await else {
         return SessionAuth::Unauthenticated;
     };
     let role = lookup_user_role(app, &session.email).await;
@@ -494,7 +430,7 @@ async fn load_session_for<B: Backends>(
     let config = app.config();
     match authorize_admin(&config, &session.email, role, expires_at, action, now()) {
         Ok(grant) => SessionAuth::Ok(AuthSession {
-            session,
+            session: Box::new(session),
             role: grant.role,
         }),
         Err(AdminDenial::InsufficientRole { .. }) => SessionAuth::Forbidden,
@@ -502,76 +438,41 @@ async fn load_session_for<B: Backends>(
     }
 }
 
-async fn load_smtp_settings<B: Backends>(app: &App<B>) -> Result<Option<SmtpSettings>, String> {
-    if let Some(raw) = app
-        .with_store(|s| s.get_admin_setting("smtp"))
-        .await
-        .map_err(|e| e.to_string())?
-    {
+fn smtp_settings(store: &Store, config: &Config) -> Result<Option<SmtpSettings>, String> {
+    if let Some(raw) = store.get_admin_setting("smtp").map_err(|e| e.to_string())? {
         let settings: SmtpSettings =
             serde_json::from_str(&raw).map_err(|e| format!("corrupt SMTP settings in DB: {e}"))?;
         return Ok(Some(settings));
     }
-    let config = app.config();
     if let Some(cfg) = config.admin.as_ref().and_then(|a| a.smtp.as_ref()) {
         return Ok(Some(SmtpSettings::from_config(cfg)?));
     }
     Ok(None)
 }
 
-/// Session lifetimes an owner can choose in Settings, besides the configured one.
-const SESSION_TTL_CHOICES: [u32; 5] = [3_600, 8 * 3_600, 24 * 3_600, 7 * 86_400, 30 * 86_400];
-
-/// The lifetime of new sessions: the one chosen in Settings, or else
-/// `admin.session_ttl_secs` from the config.
-async fn session_ttl_secs<B: Backends>(app: &App<B>, configured: u64) -> Result<u64, String> {
-    let stored = app
-        .with_store(|s| s.get_admin_setting(SESSION_TTL_SETTING))
+async fn load_smtp_settings<B: Backends>(app: &App<B>) -> Result<Option<SmtpSettings>, String> {
+    let config = app.config();
+    app.with_store(move |s| Ok(smtp_settings(s, &config)))
         .await
-        .map_err(|e| e.to_string())?;
-    let Some(raw) = stored else {
-        return Ok(configured);
-    };
-    // Never trust a stored value that could not have been chosen.
-    match raw.parse::<u32>() {
-        Ok(secs) if SESSION_TTL_CHOICES.contains(&secs) => Ok(u64::from(secs)),
-        _ => {
-            tracing::warn!("ignoring an invalid stored session lifetime");
-            Ok(configured)
-        }
-    }
+        .map_err(|e| e.to_string())?
 }
 
-async fn create_session_and_cookie<B: Backends>(
-    app: &App<B>,
+/// Signs in the owner who just finished the setup, and answers with `res`.
+async fn start_owner_session(
+    gate: &gate::Gate,
     email: &str,
-) -> Result<String, String> {
-    let config = app.config();
-    let admin_cfg = config
-        .admin
-        .as_ref()
-        .ok_or_else(|| "admin panel is disabled".to_owned())?;
-    let raw_token = random_token_b64url(32);
-    let token_hash = sha256_hex(raw_token.as_bytes());
-    let csrf_token = random_hex(32);
-    let ttl_secs = session_ttl_secs(app, admin_cfg.session_ttl_secs).await?;
-    let now_secs = now();
-    let expires_at = now_secs.saturating_add(ttl_secs);
-    let session = AdminSession {
-        token_hash,
-        email: email.to_owned(),
-        csrf_token,
-        created_at: db_time(now_secs),
-        expires_at: db_time(expires_at),
-    };
-    app.with_store(move |s| s.create_admin_session(&session))
+    res: Response,
+) -> Result<Response, String> {
+    let user = gate
+        .store()
+        .user_by_email(email)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(build_session_cookie(
-        &raw_token,
-        ttl_secs,
-        admin_cfg.is_https(),
-    ))
+    let started = gate
+        .start_session(&user, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(gate::signed_in(res, gate, &started))
 }
 
 /// "Browser on OS" for the request's User-Agent, if recognisable.
@@ -692,31 +593,24 @@ struct PasskeyStartRequest {
     email: String,
 }
 
-#[derive(Debug, Serialize)]
-struct PasskeyAuthStartResponse {
-    challenge_id: String,
-    options: RequestChallengeResponse,
-}
-
 #[derive(Debug, Deserialize)]
 struct PasskeyAuthFinishRequest {
-    challenge_id: String,
     credential: PublicKeyCredential,
-}
-
-#[derive(Debug, Serialize)]
-struct PasskeyRegisterStartResponse {
-    challenge_id: String,
-    options: serde_json::Value,
 }
 
 /// Registration options asking for a discoverable ("resident") passkey, so the
 /// account can sign in later without typing its email. `preferred` still lets
 /// a security key without free slots register a non-resident one; the server
-/// does not require either kind.
-fn prefer_resident_key(options: &CreationChallengeResponse) -> serde_json::Value {
+/// does not require either kind. Password managers list a passkey by its user
+/// name, so it carries the product name.
+fn registration_options(options: &CreationChallengeResponse, email: &str) -> serde_json::Value {
     let mut value = serde_json::to_value(options).unwrap_or(serde_json::Value::Null);
+    let label = passkey_user_label(email);
     if let Some(public_key) = value.get_mut("publicKey").and_then(|v| v.as_object_mut()) {
+        if let Some(user) = public_key.get_mut("user").and_then(|v| v.as_object_mut()) {
+            user.insert("name".to_owned(), json!(label));
+            user.insert("displayName".to_owned(), json!(label));
+        }
         let selection = public_key
             .entry("authenticatorSelection")
             .or_insert_with(|| json!({}));
@@ -729,7 +623,6 @@ fn prefer_resident_key(options: &CreationChallengeResponse) -> serde_json::Value
 
 #[derive(Debug, Deserialize)]
 struct PasskeyRegisterFinishRequest {
-    challenge_id: String,
     name: String,
     credential: RegisterPublicKeyCredential,
 }
@@ -863,7 +756,13 @@ async fn setup_start<B: Backends>(
     let code_hash = hash_otp(&salt, &owner_email, &code);
     if let Err(e) = app
         .mailer
-        .send_otp(&smtp, &owner_email, &code, OTP_TTL_SECS / 60)
+        .send_otp(
+            &smtp,
+            &owner_email,
+            &code,
+            CodeUse::SignIn,
+            OTP_TTL_SECS / 60,
+        )
         .await
     {
         tracing::warn!(error = %e, email = %owner_email, "setup SMTP test delivery failed");
@@ -980,24 +879,19 @@ async fn setup_verify<B: Backends>(
         guard.pending = None;
     }
 
-    let cookie = match create_session_and_cookie(&app, &owner_email).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot create owner session after setup");
-            return with_security_headers(Redirect::to("/login").into_response());
-        }
-    };
-
     tracing::info!(email = %owner_email, "initial setup completed; owner created");
-    let mut res = (
+    let res = (
         StatusCode::SEE_OTHER,
         [(LOCATION, "/?msg=Setup+completed.")],
     )
         .into_response();
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(SET_COOKIE, val);
+    match start_owner_session(&admin_state.gate, &owner_email, res).await {
+        Ok(res) => with_security_headers(res),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot create owner session after setup");
+            with_security_headers(Redirect::to("/login").into_response())
+        }
     }
-    with_security_headers(res)
 }
 
 // --- Handlers: login & OTP -------------------------------------------------
@@ -1023,172 +917,70 @@ async fn login_get<B: Backends>(
     ))
 }
 
+/// A refused sign-in step, as the login form shows it.
+fn login_refusal(refusal: gate::Refusal, email: &str) -> Response {
+    match refusal {
+        gate::Refusal::TooMany(retry) => too_many_requests_response(retry),
+        gate::Refusal::Because(_, msg) => {
+            redirect_login_with_email(&normalize_email(email), "err", msg)
+        }
+    }
+}
+
 async fn otp_request<B: Backends>(
     State(app): State<Arc<App<B>>>,
     Form(form): Form<OtpRequestForm>,
 ) -> Response {
-    if is_setup_mode(&app) {
+    let Some(admin) = app.admin.as_ref().filter(|a| !a.is_setup_mode()) else {
         return with_security_headers(Redirect::to("/setup").into_response());
-    }
-    if let Err(retry) = app
-        .rate_limiter
-        .check("otp:req:all", app.rate_limits.otp_request_global)
-    {
-        tracing::warn!("global OTP request rate limit exceeded");
-        return too_many_requests_response(retry);
-    }
-    let normalized_email = normalize_email(&form.email);
-    if !normalized_email.is_empty()
-        && let Err(retry) = app.rate_limiter.check(
-            &format!("otp:req:{normalized_email}"),
-            app.rate_limits.otp_request_per_email,
-        )
-    {
-        tracing::warn!(email = %normalized_email, "per-email OTP request rate limit exceeded");
-        return too_many_requests_response(retry);
-    }
-    let generic_msg = "If that email is authorized, a 6-digit sign-in code has been sent.";
-    let role = lookup_user_role(&app, &form.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
-        tracing::info!("admin OTP requested for unauthorized email");
-        return redirect_login_with_email(&normalized_email, "msg", generic_msg);
     };
-
-    let smtp = match load_smtp_settings(&app).await {
-        Ok(Some(smtp)) => smtp,
-        Ok(None) => {
-            tracing::error!("no SMTP settings configured for OTP delivery");
-            return redirect_with_query("/login", "err", "SMTP is not configured.");
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "cannot load SMTP settings");
-            return redirect_with_query("/login", "err", "Unable to deliver sign-in email.");
-        }
-    };
-
-    let code = generate_otp_code();
-    let salt = random_hex(16);
-    let code_hash = hash_otp(&salt, &canonical_email, &code);
-    let now_secs = now();
-    let expires_at = now_secs.saturating_add(OTP_TTL_SECS);
-    let email_for_store = canonical_email.clone();
-    if let Err(e) = app
-        .with_store(move |s| {
-            s.create_admin_otp(
-                &email_for_store,
-                &salt,
-                &code_hash,
-                db_time(now_secs),
-                db_time(expires_at),
-            )
-        })
-        .await
-    {
-        tracing::error!(error = %e, "cannot store admin OTP");
-        return redirect_with_query("/login", "err", "Unable to send sign-in code right now.");
+    match gate::request_code(&app, &admin.gate, &form.email).await {
+        Ok(sent) => sent.with_cookie(
+            redirect_login_with_email(&sent.email, "msg", sent.message),
+            &admin.gate,
+        ),
+        Err(refusal) => login_refusal(refusal, &form.email),
     }
-
-    if let Err(e) = app
-        .mailer
-        .send_otp(&smtp, &canonical_email, &code, OTP_TTL_SECS / 60)
-        .await
-    {
-        tracing::error!(error = %e, email = %canonical_email, "cannot send admin OTP email");
-        return redirect_with_query("/login", "err", "Unable to deliver sign-in email.");
-    }
-
-    tracing::info!(email = %canonical_email, "admin OTP sent");
-    redirect_login_with_email(&canonical_email, "msg", generic_msg)
 }
 
 async fn otp_verify<B: Backends>(
     State(app): State<Arc<App<B>>>,
+    headers: HeaderMap,
     Form(form): Form<OtpVerifyForm>,
 ) -> Response {
-    if is_setup_mode(&app) {
+    let Some(admin) = app.admin.as_ref().filter(|a| !a.is_setup_mode()) else {
         return with_security_headers(Redirect::to("/setup").into_response());
-    }
-    let normalized_email = normalize_email(&form.email);
-    if !normalized_email.is_empty()
-        && let Err(retry) = app.rate_limiter.check(
-            &format!("otp:ver:{normalized_email}"),
-            app.rate_limits.otp_verify_per_email,
-        )
-    {
-        tracing::warn!(email = %normalized_email, "per-email OTP verify rate limit exceeded");
-        return too_many_requests_response(retry);
-    }
-    let invalid = "Invalid or expired sign-in code.";
-    let role = lookup_user_role(&app, &form.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &form.email, role) else {
-        tracing::info!("admin OTP verify attempted for unauthorized email");
-        return redirect_login_with_email(&normalized_email, "err", invalid);
     };
-    let code = form.code.trim();
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return redirect_login_with_email(&canonical_email, "err", invalid);
-    }
-
-    let now_secs = now();
-    let email_lookup = canonical_email.clone();
-    let otp = match app
-        .with_store(move |s| s.latest_active_admin_otp(&email_lookup, db_time(now_secs)))
-        .await
-    {
-        Ok(Some(otp)) => otp,
-        Ok(None) => return redirect_login_with_email(&canonical_email, "err", invalid),
-        Err(e) => {
-            tracing::error!(error = %e, "cannot query admin OTP");
-            return redirect_with_query("/login", "err", "Internal error.");
+    match gate::sign_in_with_code(&app, &admin.gate, &headers, &form.email, &form.code).await {
+        Ok(started) => {
+            let res = (StatusCode::SEE_OTHER, [(LOCATION, "/")]).into_response();
+            with_security_headers(gate::signed_in(res, &admin.gate, &started))
         }
+        Err(refusal) => login_refusal(refusal, &form.email),
+    }
+}
+
+/// Ends the request's session, if there is one and `csrf_ok` accepts its token.
+async fn end_session<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+    csrf_ok: impl FnOnce(&str) -> bool,
+    mut res: Response,
+) -> Option<Response> {
+    let Some(admin) = app.admin.as_ref() else {
+        return Some(res);
     };
-
-    if otp.attempts >= MAX_OTP_ATTEMPTS {
-        let otp_id = otp.id;
-        let _ = app
-            .with_store(move |s| s.consume_admin_otp(otp_id, db_time(now_secs)))
-            .await;
-        return redirect_login_with_email(&canonical_email, "err", invalid);
-    }
-
-    let candidate_hash = hash_otp(&otp.code_salt, &canonical_email, code);
-    if !constant_time_eq(&candidate_hash, &otp.code_hash) {
-        let otp_id = otp.id;
-        let _ = app
-            .with_store(move |s| s.increment_admin_otp_attempts(otp_id))
-            .await;
-        return redirect_login_with_email(&canonical_email, "err", invalid);
-    }
-
-    let otp_id = otp.id;
-    let consumed = match app
-        .with_store(move |s| s.consume_admin_otp(otp_id, db_time(now_secs)))
-        .await
-    {
-        Ok(consumed) => consumed,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot consume admin OTP");
-            return redirect_with_query("/login", "err", "Internal error.");
+    if let Some(session) = open_session(app, headers).await {
+        if !csrf_ok(&session.csrf_token) {
+            return None;
         }
-    };
-    if !consumed {
-        return redirect_login_with_email(&canonical_email, "err", invalid);
-    }
-
-    let cookie = match create_session_and_cookie(&app, &canonical_email).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot create admin session");
-            return redirect_with_query("/login", "err", "Internal error.");
+        if let Err(e) = admin.gate.revoke_session(&session.inner).await {
+            tracing::error!(error = %e, "cannot end the session");
         }
-    };
-
-    tracing::info!(email = %canonical_email, method = "otp", "admin signed in");
-    let mut res = (StatusCode::SEE_OTHER, [(LOCATION, "/")]).into_response();
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(SET_COOKIE, val);
     }
-    with_security_headers(res)
+    let name = admin.gate.config().cookie_names().session;
+    gate::set_cookie(&mut res, &admin.gate, &name, "", 0);
+    Some(res)
 }
 
 async fn logout<B: Backends>(
@@ -1196,95 +988,15 @@ async fn logout<B: Backends>(
     headers: HeaderMap,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    if let Some(raw_token) = extract_session_cookie(&headers) {
-        let token_hash = sha256_hex(raw_token.as_bytes());
-        let lookup = token_hash.clone();
-        if let Ok(Some(session)) = app.with_store(move |s| s.get_admin_session(&lookup)).await {
-            if !constant_time_eq(&form.csrf_token, &session.csrf_token) {
-                return forbidden_response("invalid CSRF token");
-            }
-            let _ = app
-                .with_store(move |s| s.delete_admin_session(&token_hash))
-                .await;
-        }
+    let res = (StatusCode::SEE_OTHER, [(LOCATION, "/login")]).into_response();
+    let csrf_ok = |expected: &str| constant_time_eq(&form.csrf_token, expected);
+    match end_session(&app, &headers, csrf_ok, res).await {
+        Some(res) => with_security_headers(res),
+        None => forbidden_response("invalid CSRF token"),
     }
-    let is_https = app
-        .config()
-        .admin
-        .as_ref()
-        .is_some_and(AdminConfig::is_https);
-    let mut res = (StatusCode::SEE_OTHER, [(LOCATION, "/login")]).into_response();
-    if let Ok(val) = HeaderValue::from_str(&clear_session_cookie(is_https)) {
-        res.headers_mut().insert(SET_COOKIE, val);
-    }
-    with_security_headers(res)
 }
 
 // --- Handlers: WebAuthn passkey login --------------------------------------
-
-/// The account's usable passkeys.
-async fn stored_passkeys<B: Backends>(app: &App<B>, email: &str) -> Result<Vec<Passkey>, Response> {
-    let email_lookup = email.to_owned();
-    let stored = match app
-        .with_store(move |s| s.list_admin_passkeys(&email_lookup))
-        .await
-    {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot list passkeys");
-            return Err(json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal error",
-            ));
-        }
-    };
-    // A corrupt row must not lock the account out of its other passkeys:
-    // skip it, log it, and let the owner delete it from the Admins page.
-    Ok(stored
-        .iter()
-        .filter_map(
-            |row| match serde_json::from_str::<Passkey>(&row.passkey_json) {
-                Ok(passkey) => Some(passkey),
-                Err(e) => {
-                    tracing::warn!(passkey_id = row.id, error = %e, "skipping corrupt stored passkey");
-                    None
-                }
-            },
-        )
-        .collect())
-}
-
-/// Saves the credential's new counter and when and where it was used.
-async fn record_passkey_use<B: Backends>(
-    app: &App<B>,
-    headers: &HeaderMap,
-    email: &str,
-    auth_result: &AuthenticationResult,
-) {
-    let cred_id = URL_SAFE_NO_PAD.encode(auth_result.cred_id().as_slice());
-    if let Ok(Some(record)) = app
-        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_id))
-        .await
-        && record.email == email
-        && let Ok(mut passkey) = serde_json::from_str::<Passkey>(&record.passkey_json)
-    {
-        passkey.update_credential(auth_result);
-        if let Ok(updated_json) = serde_json::to_string(&passkey) {
-            let pk_id = record.id;
-            let device = request_device(headers);
-            let _ = app
-                .with_store(move |s| {
-                    s.update_admin_passkey_auth(
-                        pk_id,
-                        &updated_json,
-                        db_time(now()),
-                        device.as_deref(),
-                    )
-                })
-                .await;
-        }
-    }
-}
 
 async fn passkey_login_start<B: Backends>(
     State(app): State<Arc<App<B>>>,
@@ -1296,81 +1008,68 @@ async fn passkey_login_start<B: Backends>(
     if admin_state.is_setup_mode() {
         return json_error(StatusCode::CONFLICT, "initial setup is required");
     }
-    // No email: the browser offers the passkeys it holds for this site and
-    // the chosen one names the account (checked again in finish).
-    if req.email.trim().is_empty() {
-        let (options, state) = match admin_state.webauthn.start_discoverable_authentication() {
-            Ok(pair) => pair,
-            Err(e) => {
-                tracing::error!(error = %e, "cannot start discoverable passkey authentication");
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-            }
-        };
-        let challenge_id =
-            match admin_state.insert_challenge(PendingCeremony::Discoverable { state }, now()) {
-                Ok(id) => id,
-                Err(msg) => return json_error(StatusCode::TOO_MANY_REQUESTS, msg),
-            };
-        return with_security_headers(
-            Json(PasskeyAuthStartResponse {
-                challenge_id,
-                options,
-            })
-            .into_response(),
-        );
-    }
-    let normalized_email = normalize_email(&req.email);
-    if !normalized_email.is_empty()
-        && let Err(retry) = app.rate_limiter.check(
-            &format!("passkey:start:{normalized_email}"),
+    let gate = &admin_state.gate;
+    let internal = |e: AuthError| {
+        tracing::error!(error = %e, "cannot start passkey authentication");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    };
+
+    // No email: the browser offers the passkeys it holds for this site and the
+    // chosen one names the account. With it, the browser is told which ones the
+    // account has, as some security keys need.
+    let email = normalize_email(&req.email);
+    let (key, limit) = if email.is_empty() {
+        ("passkey:start".to_owned(), ANONYMOUS_PASSKEY_STARTS)
+    } else {
+        (
+            format!("passkey:start:{email}"),
             app.rate_limits.passkey_start_per_email,
         )
-    {
-        tracing::warn!(email = %normalized_email, "passkey login start rate limit exceeded");
+    };
+    if let Err(retry) = app.rate_limiter.check(&key, limit) {
+        tracing::warn!(%email, "passkey login start rate limit exceeded");
         return too_many_requests_json(retry);
     }
-    let role = lookup_user_role(&app, &req.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &req.email, role) else {
-        return json_error(StatusCode::UNAUTHORIZED, "passkey sign-in unavailable");
-    };
-
-    let passkeys = match stored_passkeys(&app, &canonical_email).await {
-        Ok(list) => list,
-        Err(resp) => return resp,
-    };
-    if passkeys.is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "No passkey is registered for this account yet. Sign in with an email code first.",
-        );
+    let mut allowed = Vec::new();
+    if !email.is_empty() {
+        let role = lookup_user_role(&app, &email).await;
+        if authorize_admin_login(&app.config(), &email, role).is_err() {
+            return json_error(StatusCode::UNAUTHORIZED, "passkey sign-in unavailable");
+        }
+        let passkeys = match gate.store().user_by_email(&email).await {
+            Ok(user) => gate.list_passkeys(&user).await,
+            Err(e) => Err(e),
+        };
+        allowed = match passkeys {
+            Ok(list) => list
+                .iter()
+                .map(|p| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&p.credential_id) }))
+                .collect(),
+            Err(e) => return internal(e),
+        };
+        if allowed.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "No passkey is registered for this account yet. Sign in with an email code first.",
+            );
+        }
     }
 
-    let (options, auth_state) = match admin_state.webauthn.start_passkey_authentication(&passkeys) {
+    let (options, ceremony) = match gate.begin_passkey_login().await {
         Ok(pair) => pair,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot start passkey authentication");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
+        Err(e) => return internal(e),
     };
-
-    let challenge_id = match admin_state.insert_challenge(
-        PendingCeremony::Authenticate {
-            email: canonical_email,
-            state: auth_state,
-        },
-        now(),
-    ) {
-        Ok(id) => id,
-        Err(msg) => return json_error(StatusCode::TOO_MANY_REQUESTS, msg),
+    let mut options = match serde_json::to_value(&options) {
+        Ok(v) => v,
+        Err(e) => return internal(AuthError::WebAuthn(e.to_string())),
     };
-
-    with_security_headers(
-        Json(PasskeyAuthStartResponse {
-            challenge_id,
-            options,
-        })
-        .into_response(),
-    )
+    if !allowed.is_empty() {
+        options["publicKey"]["allowCredentials"] = json!(allowed);
+    }
+    let mut res = Json(json!({ "options": options })).into_response();
+    let cfg = gate.config();
+    gate::set_ceremony_cookie(&mut res, gate, &cfg.cookie_names().passkey, &ceremony);
+    with_security_headers(res)
 }
 
 async fn passkey_login_finish<B: Backends>(
@@ -1381,104 +1080,18 @@ async fn passkey_login_finish<B: Backends>(
     let Some(admin_state) = app.admin.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
     };
-    let now_secs = now();
-    let ceremony = admin_state.take_challenge(&req.challenge_id, now_secs);
-    let (canonical_email, auth_result) = match ceremony {
-        Some(PendingCeremony::Authenticate { email, state }) => {
-            // Re-check policy at completion time.
-            let role = lookup_user_role(&app, &email).await;
-            let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &email, role)
-            else {
-                return json_error(StatusCode::FORBIDDEN, "forbidden");
-            };
-            match admin_state
-                .webauthn
-                .finish_passkey_authentication(&req.credential, &state)
-            {
-                Ok(res) => (canonical_email, res),
-                Err(e) => {
-                    tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
-                    return json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
-                }
-            }
-        }
-        Some(PendingCeremony::Discoverable { state }) => {
-            match finish_discoverable(&app, admin_state, &req.credential, state).await {
-                Ok(pair) => pair,
-                Err(resp) => return resp,
-            }
-        }
-        _ => return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid"),
+    let gate = &admin_state.gate;
+    let mut res = match gate::sign_in_with_passkey(&app, gate, &headers, req.credential).await {
+        Ok(started) => gate::signed_in(
+            Json(json!({ "ok": true, "redirect": "/" })).into_response(),
+            gate,
+            &started,
+        ),
+        Err(refusal) => refusal.json(),
     };
-
-    record_passkey_use(&app, &headers, &canonical_email, &auth_result).await;
-
-    let cookie = match create_session_and_cookie(&app, &canonical_email).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot create admin session");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
-
-    tracing::info!(email = %canonical_email, method = "passkey", "admin signed in");
-    let mut res = Json(json!({ "ok": true, "redirect": "/" })).into_response();
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(SET_COOKIE, val);
-    }
+    // One try per ceremony.
+    gate::set_cookie(&mut res, gate, &gate.config().cookie_names().passkey, "", 0);
     with_security_headers(res)
-}
-
-/// Completes a sign-in without email: the credential's user handle and id must
-/// match a stored passkey, whose owner must still be allowed to sign in. Every
-/// failure answers the same, so it tells nothing about which accounts exist.
-async fn finish_discoverable<B: Backends>(
-    app: &Arc<App<B>>,
-    admin_state: &AdminState,
-    credential: &PublicKeyCredential,
-    state: DiscoverableAuthentication,
-) -> Result<(String, webauthn_rs::prelude::AuthenticationResult), Response> {
-    let rejected = || json_error(StatusCode::UNAUTHORIZED, "passkey verification failed");
-    let (user_uuid, cred_id) = admin_state
-        .webauthn
-        .identify_discoverable_authentication(credential)
-        .map_err(|e| {
-            tracing::info!(error = %e, "discoverable passkey not identified");
-            rejected()
-        })?;
-    let cred_b64 = URL_SAFE_NO_PAD.encode(cred_id);
-    let record = app
-        .with_store(move |s| s.find_admin_passkey_by_credential_id(&cred_b64))
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "cannot look up passkey");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        })?
-        .filter(|r| r.user_uuid == user_uuid.to_string())
-        .ok_or_else(|| {
-            tracing::info!("discoverable passkey is not registered here");
-            rejected()
-        })?;
-
-    let role = lookup_user_role(app, &record.email).await;
-    let Ok((canonical_email, _)) = authorize_admin_login(&app.config(), &record.email, role) else {
-        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
-    };
-    let passkey: Passkey = serde_json::from_str(&record.passkey_json).map_err(|e| {
-        tracing::warn!(passkey_id = record.id, error = %e, "rejecting corrupt stored passkey");
-        rejected()
-    })?;
-    // The `_v2` variant needs `Credential`, which webauthn-rs only exposes
-    // behind a `danger-*` feature; this one checks the same single key.
-    #[allow(deprecated)]
-    let result = admin_state
-        .webauthn
-        .finish_discoverable_authentication(credential, state, &[DiscoverableKey::from(&passkey)])
-        .map_err(|e| {
-            tracing::info!(error = %e, email = %canonical_email, "passkey authentication rejected");
-            rejected()
-        })?;
-    Ok((canonical_email, result))
 }
 
 // --- Handlers: dashboard, detail, cancel, rollback -------------------------
@@ -1919,6 +1532,9 @@ async fn users_add<B: Backends>(
     if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
         return forbidden_response("invalid CSRF token");
     }
+    if let Err(resp) = confirmed_form(&app, &headers, &auth, Confirm::Always, "/users").await {
+        return resp;
+    }
 
     let email = normalize_email(&form.email);
     if !is_valid_email(&email) {
@@ -1970,6 +1586,9 @@ async fn users_role<B: Backends>(
     if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
         return forbidden_response("invalid CSRF token");
     }
+    if let Err(resp) = confirmed_form(&app, &headers, &auth, Confirm::Always, "/users").await {
+        return resp;
+    }
 
     let email = normalize_email(&form.email);
     let Some(role) = AdminRole::parse(form.role.trim()) else {
@@ -2014,6 +1633,9 @@ async fn users_delete<B: Backends>(
     };
     if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
         return forbidden_response("invalid CSRF token");
+    }
+    if let Err(resp) = confirmed_form(&app, &headers, &auth, Confirm::Always, "/users").await {
+        return resp;
     }
 
     let email = normalize_email(&form.email);
@@ -2087,6 +1709,11 @@ async fn settings_smtp_post<B: Backends>(
     };
     if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
         return forbidden_response("invalid CSRF token");
+    }
+    if let Err(resp) =
+        confirmed_form(&app, &headers, &auth, Confirm::UnlessOnlyEmail, "/settings").await
+    {
+        return resp;
     }
 
     let port: u16 = match form.smtp_port.trim().parse() {
@@ -2187,6 +1814,29 @@ async fn passkeys_get<B: Backends>(
     ))
 }
 
+/// [`gate::require_confirmation`] for the forms of the page without JavaScript modules, which
+/// have no way to ask: they send whoever must confirm to the panel.
+async fn confirmed_form<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+    auth: &AuthSession,
+    confirm: Confirm,
+    page: &str,
+) -> Result<(), Response> {
+    let Some(admin_state) = app.admin.as_ref() else {
+        return Err(forbidden_response("admin panel is disabled"));
+    };
+    gate::require_confirmation(&admin_state.gate, headers, &auth.session, confirm)
+        .await
+        .map_err(|_| {
+            redirect_with_query(
+                page,
+                "err",
+                "This change needs a passkey or an email code. Make it from the web panel.",
+            )
+        })
+}
+
 fn check_csrf_header(headers: &HeaderMap, expected: &str) -> bool {
     headers
         .get("x-csrf-token")
@@ -2194,87 +1844,51 @@ fn check_csrf_header(headers: &HeaderMap, expected: &str) -> bool {
         .is_some_and(|actual| constant_time_eq(actual, expected))
 }
 
+/// The session allowed to manage its own passkeys, with the CSRF header checked.
+async fn passkey_owner<'a, B: Backends>(
+    app: &'a App<B>,
+    headers: &HeaderMap,
+) -> Result<(&'a gate::Gate, PanelSession), Response> {
+    let Some(admin_state) = app.admin.as_ref() else {
+        return Err(json_error(StatusCode::NOT_FOUND, "admin panel is disabled"));
+    };
+    let auth = match load_session_for(app, headers, AdminAction::ManageOwnPasskeys).await {
+        SessionAuth::Ok(a) => a,
+        SessionAuth::Unauthenticated => {
+            return Err(json_error(StatusCode::UNAUTHORIZED, "unauthorized"));
+        }
+        SessionAuth::Forbidden => return Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
+    };
+    if !check_csrf_header(headers, &auth.session.csrf_token) {
+        return Err(json_error(StatusCode::FORBIDDEN, "invalid CSRF token"));
+    }
+    Ok((&admin_state.gate, *auth.session))
+}
+
 async fn passkey_register_start<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(admin_state) = app.admin.as_ref() else {
-        return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
-    };
-    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
-        SessionAuth::Ok(a) => a,
-        SessionAuth::Unauthenticated => {
-            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-        }
-        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
-    };
-    if !check_csrf_header(&headers, &auth.session.csrf_token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
-    }
-
-    let email_lookup = auth.session.email.clone();
-    let existing = match app
-        .with_store(move |s| s.list_admin_passkeys(&email_lookup))
-        .await
-    {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot list passkeys");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
-
-    let user_uuid = existing
-        .first()
-        .and_then(|row| Uuid::parse_str(&row.user_uuid).ok())
-        .unwrap_or_else(Uuid::new_v4);
-
-    let exclude_ids: Vec<_> = existing
-        .iter()
-        .filter_map(|row| serde_json::from_str::<Passkey>(&row.passkey_json).ok())
-        .map(|pk| pk.cred_id().clone())
-        .collect();
-    let exclude = if exclude_ids.is_empty() {
-        None
-    } else {
-        Some(exclude_ids)
-    };
-
-    // Password managers list a passkey by its user name, so prefix the product name
-    // to tell DeployMatic passkeys apart from others saved for the same email.
-    let passkey_label = passkey_user_label(&auth.session.email);
-    let (options, reg_state) = match admin_state.webauthn.start_passkey_registration(
-        user_uuid,
-        &passkey_label,
-        &passkey_label,
-        exclude,
-    ) {
+    let (gate, session) = match passkey_owner(&app, &headers).await {
         Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = gate::require_confirmation(gate, &headers, &session, Confirm::Always).await {
+        return resp;
+    }
+    match gate.begin_passkey_register(&session.user).await {
+        Ok((options, ceremony)) => {
+            let options = registration_options(&options, &session.email);
+            let mut res = Json(json!({ "options": options })).into_response();
+            let name = gate.config().cookie_names().passkey;
+            gate::set_ceremony_cookie(&mut res, gate, &name, &ceremony);
+            with_security_headers(res)
+        }
         Err(e) => {
             tracing::error!(error = %e, "cannot start passkey registration");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
-    };
-
-    let challenge_id = match admin_state.insert_challenge(
-        PendingCeremony::Register {
-            email: auth.session.email,
-            user_uuid,
-            state: reg_state,
-        },
-        now(),
-    ) {
-        Ok(id) => id,
-        Err(msg) => return json_error(StatusCode::TOO_MANY_REQUESTS, msg),
-    };
-
-    with_security_headers(
-        Json(PasskeyRegisterStartResponse {
-            challenge_id,
-            options: prefer_resident_key(&options),
-        })
-        .into_response(),
-    )
+    }
 }
 
 async fn passkey_register_finish<B: Backends>(
@@ -2282,59 +1896,40 @@ async fn passkey_register_finish<B: Backends>(
     headers: HeaderMap,
     Json(req): Json<PasskeyRegisterFinishRequest>,
 ) -> Response {
-    let Some(admin_state) = app.admin.as_ref() else {
-        return json_error(StatusCode::NOT_FOUND, "admin panel is disabled");
+    // Confirmed when it started: only that session's browser has the ceremony.
+    let (gate, session) = match passkey_owner(&app, &headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
     };
-    let auth = match load_session_for(&app, &headers, AdminAction::ManageOwnPasskeys).await {
-        SessionAuth::Ok(a) => a,
-        SessionAuth::Unauthenticated => {
-            return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-        }
-        SessionAuth::Forbidden => return json_error(StatusCode::FORBIDDEN, "forbidden"),
-    };
-    if !check_csrf_header(&headers, &auth.session.csrf_token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid CSRF token");
-    }
-
     let name = match validate_passkey_name(&req.name) {
         Ok(name) => name,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
-
-    let now_secs = now();
-    let Some(PendingCeremony::Register {
-        email,
-        user_uuid,
-        state,
-    }) = admin_state.take_challenge(&req.challenge_id, now_secs)
-    else {
+    let cookie_name = gate.config().cookie_names().passkey;
+    let Some(ceremony) = gate::read_cookie(&headers, &cookie_name) else {
         return json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
     };
-    if email != auth.session.email {
-        return json_error(StatusCode::FORBIDDEN, "challenge belongs to another user");
-    }
-
-    let passkey = match admin_state
-        .webauthn
-        .finish_passkey_registration(&req.credential, &state)
-    {
-        Ok(pk) => pk,
+    let registered = gate
+        .finish_passkey_register(
+            &session.inner,
+            &session.user,
+            &ceremony,
+            &name,
+            &req.credential,
+        )
+        .await;
+    let (record, token, new_session) = match registered {
+        Ok(done) => done,
+        Err(e @ AuthError::Store(_)) => {
+            tracing::error!(error = %e, "cannot store passkey");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
         Err(e) => {
-            tracing::info!(error = %e, email = %email, "passkey registration rejected");
+            tracing::info!(error = %e, email = %session.email, "passkey registration rejected");
             return json_error(StatusCode::BAD_REQUEST, "passkey registration failed");
         }
     };
 
-    let cred_id = URL_SAFE_NO_PAD.encode(passkey.cred_id().as_slice());
-    let passkey_json = match serde_json::to_string(&passkey) {
-        Ok(j) => j,
-        Err(e) => {
-            tracing::error!(error = %e, "cannot serialize passkey");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
-    let user_uuid_str = user_uuid.to_string();
-    let email_for_store = email.clone();
     // Labels only: the attestation object was verified above, and nothing here
     // takes part in authentication.
     let aaguid =
@@ -2342,24 +1937,16 @@ async fn passkey_register_finish<B: Backends>(
     let device = request_device(&headers);
     if let Err(e) = app
         .with_store(move |s| {
-            let id = s.insert_admin_passkey(
-                &email_for_store,
-                &user_uuid_str,
-                &cred_id,
-                &name,
-                &passkey_json,
-                db_time(now_secs),
-            )?;
-            s.set_admin_passkey_details(id, aaguid.as_deref(), device.as_deref())
+            s.set_admin_passkey_details(record.id, aaguid.as_deref(), device.as_deref())
         })
         .await
     {
-        tracing::error!(error = %e, "cannot store passkey");
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        tracing::warn!(error = %e, "cannot store the passkey's details");
     }
-
-    tracing::info!(email = %email, "admin passkey registered");
-    with_security_headers(Json(json!({ "ok": true })).into_response())
+    tracing::info!(email = %session.email, "admin passkey registered");
+    let mut res = Json(json!({ "ok": true })).into_response();
+    gate::set_cookie(&mut res, gate, &cookie_name, "", 0);
+    with_security_headers(gate::rotated(res, gate, &token, &new_session))
 }
 
 async fn passkey_rename<B: Backends>(
@@ -2411,6 +1998,9 @@ async fn passkey_delete<B: Backends>(
     };
     if !constant_time_eq(&form.csrf_token, &auth.session.csrf_token) {
         return forbidden_response("invalid CSRF token");
+    }
+    if let Err(resp) = confirmed_form(&app, &headers, &auth, Confirm::Always, "/passkeys").await {
+        return resp;
     }
     let email = auth.session.email.clone();
     match app

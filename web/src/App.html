@@ -13,6 +13,7 @@
     AccountPage,
     NotificationBell,
     BrandLogo,
+    IdentityDialog,
   ] = await $importAll([
     "./lib/api.js",
     "./lib/sheet.js",
@@ -27,6 +28,7 @@
     "./pages/AccountPage.html",
     "./components/NotificationBell.html",
     "./components/BrandLogo.html",
+    "./components/IdentityDialog.html",
   ]);
 
   $: deployMatch = store.path.match(/^\/deploys\/(\d+)$/);
@@ -140,6 +142,8 @@
     </button>
   </div>
 </dialog>
+
+<IdentityDialog />
 
 <div :if="store.loading" class="wrap empty-state">
   Initializing DeployMatic…

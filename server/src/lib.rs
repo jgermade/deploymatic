@@ -30,7 +30,7 @@ pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,
 };
-pub use mailer::{Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
+pub use mailer::{CodeUse, Mailer, NoopMailer, OptionalSmtpMailer, SmtpMailer, SmtpSettings};
 pub use notify::{DeployEvent, HttpNotifier, NoopNotifier, Notifier, UiChannel, hmac_sha256_hex};
 pub use ratelimit::{RateLimiter, RateLimits};
 
@@ -50,12 +50,12 @@ pub trait Backends: Send + Sync + 'static {
 
 pub struct App<B: Backends> {
     base_config: RwLock<Arc<Config>>,
-    config: RwLock<Arc<Config>>,
+    config: Arc<RwLock<Arc<Config>>>,
     pub tokens: TokenVerifier<B::Fetcher>,
     pub resolver: B::Resolver,
     pub signatures: B::Verifier,
     pub runner: B::Runner,
-    pub mailer: B::Mailer,
+    pub mailer: Arc<B::Mailer>,
     pub reporter: B::Reporter,
     pub notifier: B::Notifier,
     pub store: Arc<Store>,
@@ -98,18 +98,22 @@ impl<B: Backends> App<B> {
         notifier: B::Notifier,
         store: Store,
     ) -> Result<Self, String> {
+        let effective = runtime_overlay::build_effective_config(&config, &store);
+        let tokens = TokenVerifier::new(&effective.config, fetcher);
+        let active = Arc::new(RwLock::new(Arc::new(effective.config)));
+        let (store, mailer) = (Arc::new(store), Arc::new(mailer));
         let admin = match config.admin.as_ref() {
             Some(admin_cfg) => {
                 let has_owner = store.has_owner().map_err(|e| e.to_string())?;
-                Some(admin::AdminState::new(admin_cfg, has_owner)?)
+                Some(admin::AdminState::new(
+                    admin_cfg, has_owner, &active, &store, &mailer,
+                )?)
             }
             None => None,
         };
-        let effective = runtime_overlay::build_effective_config(&config, &store);
-        let tokens = TokenVerifier::new(&effective.config, fetcher);
         Ok(Self {
             base_config: RwLock::new(Arc::new(config)),
-            config: RwLock::new(Arc::new(effective.config)),
+            config: active,
             tokens,
             resolver,
             signatures,
@@ -117,7 +121,7 @@ impl<B: Backends> App<B> {
             mailer,
             reporter,
             notifier,
-            store: Arc::new(store),
+            store,
             admin,
             github_webhook_secret: None,
             ui_github_webhook_secrets: RwLock::new(effective.github_webhook_secrets),
