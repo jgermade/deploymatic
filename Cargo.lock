@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "async-trait",
  "axum",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-artifact"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "base64 0.22.1",
  "deploymatic-config",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-config"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "regex",
  "serde",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-oidc"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "deploymatic-config",
  "deploymatic-policy",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-policy"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "deploymatic-config",
  "serde",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-store"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -1352,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "deploymatic-targets"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "aws-config",
  "aws-sdk-cloudfront",
