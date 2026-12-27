@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use deploymatic_artifact::{Digest, Resolver, SignatureVerifier};
-use deploymatic_config::NotificationEvent;
+use deploymatic_config::{CosignIdentity, Environment, NotificationEvent, Project, Target};
 use deploymatic_store::Status;
 
-use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget};
+use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter};
 use crate::notify::{DeployEvent, Notifier};
 use crate::{App, Backends, Job, TargetRunner, TriggerContext, db_time, now};
 
@@ -21,6 +21,8 @@ pub(crate) struct Accepted {
     pub trigger: TriggerContext,
     /// When set (admin rollback), skips tag resolution and verifies/deploys this exact digest.
     pub pinned_digest: Option<Digest>,
+    /// The deploy a rollback repeats: its steps' digests are deployed again too.
+    pub rollback_of: Option<i64>,
     /// Optional existing GitHub Deployment ID supplied by the caller.
     pub github_deployment_id: Option<u64>,
 }
@@ -29,6 +31,10 @@ pub(crate) struct Accepted {
 pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     let id = deploy.id;
     let gh_context = resolve_github_context(&app, &deploy);
+    let github = match &gh_context {
+        Some((repo, _)) => github_reporter(&app, id, repo).await,
+        None => Reporter::Configured(&app.reporter),
+    };
     let gh_deployment_id = match (&gh_context, deploy.github_deployment_id) {
         (Some((repo, gh_env)), None) => {
             let target = DeploymentTarget {
@@ -38,7 +44,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
                 deploy_id: id,
             };
             let desc = format!("Deploy #{id} ({})", deploy.version);
-            match app.reporter.create_deployment(&target, &desc).await {
+            match github.create_deployment(&target, &desc).await {
                 Ok(created_id) => created_id,
                 Err(e) => {
                     tracing::warn!(deploy = id, repo = %repo, error = %e, "GitHub create deployment failed");
@@ -52,7 +58,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
 
     if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
         report_best_effort(
-            &app,
+            &github,
             id,
             repo,
             gh_id,
@@ -79,7 +85,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
             tracing::info!(deploy = id, "queued deploy was canceled before starting");
             if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
                 report_best_effort(
-                    &app,
+                    &github,
                     id,
                     repo,
                     gh_id,
@@ -110,7 +116,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
 
     if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
         report_best_effort(
-            &app,
+            &github,
             id,
             repo,
             gh_id,
@@ -146,7 +152,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
                 format!("Deploy #{id} failed: {e}"),
             ),
         };
-        report_best_effort(&app, id, repo, gh_id, state, &desc).await;
+        report_best_effort(&github, id, repo, gh_id, state, &desc).await;
     }
 
     let stored_digest = app
@@ -189,16 +195,72 @@ fn resolve_github_context<B: Backends>(
     Some((repo.clone(), gh_env))
 }
 
-async fn report_best_effort<B: Backends>(
-    app: &App<B>,
+/// Who tells GitHub about a deploy: the App of the config file, or one connected in the
+/// panel and installed on the repository's owner.
+enum Reporter<'a, R> {
+    Configured(&'a R),
+    Panel(Box<GitHubReporter>),
+}
+
+impl<R: DeploymentReporter> DeploymentReporter for Reporter<'_, R> {
+    async fn create_deployment(
+        &self,
+        target: &DeploymentTarget<'_>,
+        description: &str,
+    ) -> Result<Option<u64>, String> {
+        match self {
+            Self::Configured(r) => r.create_deployment(target, description).await,
+            Self::Panel(r) => r.create_deployment(target, description).await,
+        }
+    }
+
+    async fn report_status(
+        &self,
+        repo: &str,
+        github_deployment_id: u64,
+        state: DeploymentState,
+        description: &str,
+    ) -> Result<(), String> {
+        match self {
+            Self::Configured(r) => {
+                r.report_status(repo, github_deployment_id, state, description)
+                    .await
+            }
+            Self::Panel(r) => {
+                r.report_status(repo, github_deployment_id, state, description)
+                    .await
+            }
+        }
+    }
+}
+
+async fn github_reporter<'a, B: Backends>(
+    app: &'a App<B>,
+    deploy_id: i64,
+    repo: &str,
+) -> Reporter<'a, B::Reporter> {
+    if app.reporter.is_enabled() {
+        return Reporter::Configured(&app.reporter);
+    }
+    match crate::admin::github_deployment_reporter(app, repo).await {
+        Ok(Some(reporter)) => Reporter::Panel(Box::new(reporter)),
+        Ok(None) => Reporter::Configured(&app.reporter),
+        Err(e) => {
+            tracing::warn!(deploy = deploy_id, %repo, error = %e, "cannot report to GitHub");
+            Reporter::Configured(&app.reporter)
+        }
+    }
+}
+
+async fn report_best_effort<R: DeploymentReporter>(
+    reporter: &R,
     deploy_id: i64,
     repo: &str,
     gh_id: u64,
     state: DeploymentState,
     description: &str,
 ) {
-    if let Err(e) = app
-        .reporter
+    if let Err(e) = reporter
         .report_status(repo, gh_id, state, description)
         .await
     {
@@ -224,6 +286,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         .get(deploy.environment.as_str())
         .ok_or("environment disappeared from configuration")?;
     let image = &project.artifact.image;
+    let tag = image_tag(project.artifact.tag.as_deref(), &deploy.version);
 
     let digest = match &deploy.pinned_digest {
         Some(pinned) => {
@@ -234,7 +297,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
             // Already claimed into `Status::Resolving`.
             let digest = app
                 .resolver
-                .resolve(image, &deploy.version)
+                .resolve(image, &tag)
                 .await
                 .map_err(|e| e.to_string())?;
             let digest_str = digest.to_string();
@@ -242,15 +305,25 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
                 .await
                 .map_err(|e| e.to_string())?;
             tracing::info!(deploy = id, %image, version = %deploy.version, %digest, "tag resolved");
-            set_status(app, id, Status::Verifying).await?;
             digest
         }
     };
+    let steps = resolve_steps(app, deploy, project, environment, &digest).await?;
+    if deploy.pinned_digest.is_none() {
+        set_status(app, id, Status::Verifying).await?;
+    }
 
     app.signatures
         .verify(image, &digest, &project.artifact.cosign)
         .await
         .map_err(|e| e.to_string())?;
+    // Every artifact is checked before anything is delivered.
+    for step in &steps {
+        app.signatures
+            .verify(step.image, &step.digest, step.cosign)
+            .await
+            .map_err(|e| format!("step {}: {e}", step.name))?;
+    }
 
     set_status(app, id, Status::Deploying).await?;
     let mut fetch = app.fetch_for(&deploy.project);
@@ -273,7 +346,109 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment),
         fetch,
     };
-    app.runner.run(&environment.target, &job).await
+    app.runner.run(&environment.target, &job).await?;
+
+    for step in &steps {
+        let job = Job {
+            image: step.image.to_owned(),
+            digest: step.digest.to_string(),
+            transforms: Vec::new(),
+            ssh_identity_file: None,
+            fetch: None,
+            ..job.clone()
+        };
+        let result = app.runner.run(step.target, &job).await;
+        let (name, succeeded) = (step.name.to_owned(), result.is_ok());
+        if let Err(e) = app
+            .with_store(move |s| s.finish_step(id, &name, succeeded))
+            .await
+        {
+            tracing::error!(deploy = id, step = step.name, error = %e, "cannot record step");
+        }
+        result.map_err(|e| {
+            format!(
+                "step {} failed, and what ran before it stays deployed: {e}",
+                step.name
+            )
+        })?;
+        tracing::info!(deploy = id, step = step.name, "step succeeded");
+    }
+    Ok(())
+}
+
+/// The image tag of a version (see `Artifact::tag`).
+fn image_tag(template: Option<&str>, version: &str) -> String {
+    TriggerContext::default().render_template(template.unwrap_or("{{version}}"), version)
+}
+
+/// A step ready to verify and run.
+struct ResolvedStep<'a> {
+    name: &'a str,
+    image: &'a str,
+    digest: Digest,
+    cosign: &'a CosignIdentity,
+    target: &'a Target,
+}
+
+/// Pins the digest of every step and records them. A rollback takes the ones of the
+/// deploy it repeats; a step that deploy did not have is resolved by its tag.
+async fn resolve_steps<'a, B: Backends>(
+    app: &App<B>,
+    deploy: &Accepted,
+    project: &'a Project,
+    environment: &'a Environment,
+    main_digest: &Digest,
+) -> Result<Vec<ResolvedStep<'a>>, String> {
+    if environment.then.is_empty() {
+        return Ok(Vec::new());
+    }
+    let recorded = match deploy.rollback_of {
+        Some(source) => app
+            .with_store(move |s| s.steps(source))
+            .await
+            .map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    let mut steps = Vec::with_capacity(environment.then.len());
+    for step in &environment.then {
+        let name = step.name.as_str();
+        let (image, digest, cosign) = match &step.artifact {
+            None => (
+                project.artifact.image.as_str(),
+                main_digest.clone(),
+                &project.artifact.cosign,
+            ),
+            Some(artifact) => {
+                let digest = match recorded.iter().find(|r| r.name == name) {
+                    Some(r) => Digest::parse(&r.digest),
+                    None => {
+                        let template = artifact.tag.as_ref().or(project.artifact.tag.as_ref());
+                        let tag = image_tag(template.map(String::as_str), &deploy.version);
+                        app.resolver.resolve(&artifact.image, &tag).await
+                    }
+                }
+                .map_err(|e| format!("step {name}: {e}"))?;
+                let cosign = artifact.cosign.as_ref().unwrap_or(&project.artifact.cosign);
+                (artifact.image.as_str(), digest, cosign)
+            }
+        };
+        steps.push(ResolvedStep {
+            name,
+            image,
+            digest,
+            cosign,
+            target: &step.target,
+        });
+    }
+    let id = deploy.id;
+    let rows: Vec<_> = steps
+        .iter()
+        .map(|s| (s.name.to_owned(), s.digest.to_string()))
+        .collect();
+    app.with_store(move |s| s.set_steps(id, &rows))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(steps)
 }
 
 async fn set_status<B: Backends>(app: &App<B>, id: i64, status: Status) -> Result<(), String> {

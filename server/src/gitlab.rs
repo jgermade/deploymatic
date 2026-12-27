@@ -556,6 +556,7 @@ pub async fn webhook_handler<B: Backends>(
                 actor: actor.clone(),
                 trigger,
                 pinned_digest: None,
+                rollback_of: None,
                 github_deployment_id: None,
             },
         ));

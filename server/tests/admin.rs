@@ -235,8 +235,12 @@ async fn start_admin_with_store(delay_ms: u64, store: Store) -> AdminHarness {
 }
 
 fn admin_app(delay_ms: u64, store: Store) -> App<AdminFakes> {
+    admin_app_with_config(CONFIG_WITH_ADMIN, delay_ms, store)
+}
+
+fn admin_app_with_config(yaml: &str, delay_ms: u64, store: Store) -> App<AdminFakes> {
     App::<AdminFakes>::new(
-        Config::from_yaml(CONFIG_WITH_ADMIN).expect("config"),
+        Config::from_yaml(yaml).expect("config"),
         Fetcher,
         CountingResolver::default(),
         RecordingVerifier::default(),
@@ -851,6 +855,83 @@ async fn admin_rollback_deploys_pinned_digest_without_resolving_tag() {
     let jobs = h.app.runner.jobs.lock().expect("lock").clone();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].digest, d1);
+}
+
+#[tokio::test]
+async fn admin_rollback_repeats_the_digests_of_the_steps() {
+    let yaml = format!(
+        "{CONFIG_WITH_ADMIN}        then:\n          - name: web\n            artifact:\n              image: ghcr.io/owner/web\n            target:\n              type: script\n              command: [/usr/local/bin/web]\n"
+    );
+    let h = serve_admin(admin_app_with_config(&yaml, 0, seeded_store())).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+
+    let (main, web) = (digest_for("v1.0.0"), digest_for("v7.7.7"));
+    let source = h
+        .app
+        .store
+        .create_deploy(&NewDeploy {
+            project: "app",
+            environment: "production",
+            version: "v1.0.0",
+            issuer: "test",
+            subject: None,
+            claims: &json!({}),
+            requested_at: 100,
+        })
+        .expect("create");
+    h.app.store.set_digest(source, &main).expect("digest");
+    h.app
+        .store
+        .set_steps(source, &[("web".into(), web.clone())])
+        .expect("steps");
+    h.app.store.finish(source, None, 105).expect("finish");
+
+    let res = reqwest::Client::new()
+        .post(format!("{}/api/admin/deploys/{source}/rollback", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await
+        .expect("rollback");
+    assert_eq!(res.status(), StatusCode::OK);
+    let id = res.json::<Value>().await.expect("json")["deploy_id"]
+        .as_i64()
+        .expect("id");
+    for _ in 0..100 {
+        let deploy = h.app.store.get(id).expect("get").expect("deploy");
+        if deploy.status.is_final() {
+            assert_eq!(deploy.error, None);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(h.app.resolver.calls.load(Ordering::SeqCst), 0);
+    let verified = h.app.signatures.verified.lock().expect("lock").clone();
+    assert_eq!(
+        verified,
+        [
+            format!("ghcr.io/owner/app@{main}"),
+            format!("ghcr.io/owner/web@{web}")
+        ]
+    );
+    let jobs = h.app.runner.jobs.lock().expect("lock").clone();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].digest, web);
+
+    let detail: Value = reqwest::Client::new()
+        .get(format!("{}/api/admin/deploys/{id}", h.base))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(
+        detail["steps"],
+        json!([{ "name": "web", "digest": web, "succeeded": true }])
+    );
 }
 
 #[tokio::test]

@@ -781,3 +781,75 @@ server:
     assert!(config.issuers.is_empty());
     assert!(config.projects.is_empty());
 }
+
+#[test]
+fn steps_after_the_target_validate() {
+    let then = |steps: &str| {
+        with(
+            "          type: script\n          command: [/usr/local/bin/deploy, app]",
+            &format!(
+                "          type: script\n          command: [/usr/local/bin/deploy, app]\n        then:\n{steps}"
+            ),
+        )
+    };
+    let step = |name: &str, image: &str, tag: &str| {
+        format!(
+            "          - name: {name}\n            artifact:\n              image: {image}\n              tag: '{tag}'\n            target:\n              type: script\n              command: [/usr/local/bin/web]\n"
+        )
+    };
+    let config = Config::from_yaml(&then(&step(
+        "web",
+        "ghcr.io/o/web",
+        "web-{{version_number}}",
+    )))
+    .expect("valid step");
+    let env = &config
+        .projects
+        .values()
+        .next()
+        .expect("project")
+        .environments;
+    assert_eq!(env.values().next().expect("env").targets().count(), 2);
+
+    let bad = then(
+        &[
+            step("web", "ghcr.io/o/web", "latest"),
+            step("web", "ghcr.io/o/web:1", "{{branch}}{{version}}"),
+        ]
+        .concat(),
+    );
+    let path = |p: &str| format!("projects.app.environments.prod.then{p}");
+    assert_eq!(
+        invalid_paths(&bad),
+        [
+            path("[0].artifact.tag"),
+            path("[1].name"),
+            path("[1].artifact.image"),
+            path("[1].artifact.tag"),
+        ]
+    );
+}
+
+#[test]
+fn an_environment_needs_a_rule_of_some_kind() {
+    let yaml = |rules: &str| {
+        format!("{BASE}\ngithub:\n  app_id: 1\n  installation_id: 2\n  private_key_path: /etc/app.pem\n  webhook_secret_env: GH_SECRET\n")
+            .replacen("  app:\n    artifact:", "  app:\n    github_repo: owner/app\n    artifact:", 1)
+            .replacen("      prod:\n        allow:", &format!("      prod:\n{rules}        unused:"), 1)
+    };
+    // Drop the original `allow` list, now under `unused`.
+    let without_allow = |rules: &str| {
+        let text = yaml(rules);
+        let start = text.find("        unused:").expect("unused");
+        let end = text[start..].find("        target:").expect("target") + start;
+        format!("{}{}", &text[..start], &text[end..])
+    };
+    Config::from_yaml(&without_allow(
+        "        allow_github_deployments:\n          - creators: [octocat]\n",
+    ))
+    .expect("GitHub deployments only");
+    assert_eq!(
+        invalid_paths(&without_allow("")),
+        ["projects.app.environments.prod.allow"]
+    );
+}

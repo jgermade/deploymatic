@@ -19,7 +19,7 @@ pub use schema::{
     AdminConfig, AdminRole, AllowRule, Artifact, Config, CosignIdentity, DEFAULT_TELEGRAM_API_BASE,
     Environment, GitHubAppConfig, GitHubDeploymentRule, Issuer, Notification, NotificationEvent,
     Project, RegistryAuthConfig, S3Acl, SecretRef, SecretValue, ServerConfig, SmtpConfig, SmtpTls,
-    Target, default_no_cache,
+    Step, StepArtifact, Target, default_no_cache,
 };
 pub use source::project_sources;
 pub use types::{Name, VersionPattern};

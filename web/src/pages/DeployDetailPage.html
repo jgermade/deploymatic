@@ -6,6 +6,7 @@
 
   let loading = true;
   let deploy = null;
+  let steps = [];
   let canCancel = false;
   let canRollback = false;
   let errorMsg = "";
@@ -16,6 +17,7 @@
     try {
       const data = await apiGet(`/api/admin/deploys/${deployId}`);
       deploy = data.deploy;
+      steps = data.steps || [];
       canCancel = Boolean(data.can_cancel);
       canRollback = Boolean(data.can_rollback);
     } catch (e) {
@@ -71,6 +73,11 @@
     return "stage";
   };
 
+  const stepState = (step) => {
+    if (step.succeeded !== null) return step.succeeded ? "succeeded" : "failed";
+    return deploy.finished_at ? "not run" : "pending";
+  };
+
   await load();
 </script>
 
@@ -115,6 +122,10 @@
       <div class="meta-item">
         <div class="meta-label">Pinned digest</div>
         <div class="meta-val">{{ deploy.digest || "—" }}</div>
+      </div>
+      <div class="meta-item" :each="step in steps">
+        <div class="meta-label">Then: {{ step.name }} ({{ stepState(step) }})</div>
+        <div class="meta-val">{{ step.digest }}</div>
       </div>
       <div class="meta-item">
         <div class="meta-label">Issuer</div>

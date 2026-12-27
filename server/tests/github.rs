@@ -924,3 +924,287 @@ projects:
     }
     panic!("branch push deploy did not reach succeeded");
 }
+
+// --- Deployments made of several steps --------------------------------------
+
+/// Fails the target type it is told to, and records what ran.
+#[derive(Default)]
+struct StepRunner {
+    fail_webhook: AtomicBool,
+    jobs: Mutex<Vec<(&'static str, String, String)>>,
+}
+impl TargetRunner for StepRunner {
+    async fn run(&self, target: &Target, job: &Job) -> Result<(), String> {
+        let kind = match target {
+            Target::Script { .. } => "script",
+            Target::Webhook { .. } => "webhook",
+            _ => "other",
+        };
+        self.jobs
+            .lock()
+            .expect("lock")
+            .push((kind, job.image.clone(), job.digest.clone()));
+        if kind == "webhook" && self.fail_webhook.load(Ordering::SeqCst) {
+            return Err("no route to host".into());
+        }
+        Ok(())
+    }
+}
+
+/// Only finds tags without a leading `v`; the frontend's 6.6.6 has a bad signature.
+struct NumberResolver;
+impl Resolver for NumberResolver {
+    async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+        assert!(!tag.starts_with('v'), "tag {tag:?} keeps its v");
+        let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
+        let marker = if image.ends_with("/web") { "f" } else { "b" };
+        Digest::parse(&format!("sha256:{marker}{digits:0>63}"))
+    }
+}
+
+struct FrontendVerifier;
+impl SignatureVerifier for FrontendVerifier {
+    async fn verify(
+        &self,
+        image: &str,
+        digest: &Digest,
+        identity: &CosignIdentity,
+    ) -> Result<(), ArtifactError> {
+        assert!(identity.identity.contains("/build.yml@"));
+        if image.ends_with("/web") && digest.as_str().ends_with("666") {
+            return Err(ArtifactError::Verification {
+                reference: format!("{image}@{digest}"),
+                message: "bad signature".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// No `github:` in the config file: the App is the one connected in the panel.
+struct StepBackends;
+impl Backends for StepBackends {
+    type Fetcher = Fetcher;
+    type Resolver = NumberResolver;
+    type Verifier = FrontendVerifier;
+    type Runner = StepRunner;
+    type Mailer = NoopMailer;
+    type Reporter = deploymatic::OptionalGitHubReporter;
+    type Notifier = NoopNotifier;
+}
+
+const STEPS_YAML: &str = r#"
+server:
+  listen: 127.0.0.1:0
+  database: /unused.db
+  cosign_binary: /usr/local/bin/cosign
+issuers:
+  github:
+    url: https://token.actions.githubusercontent.com
+projects:
+  app:
+    github_repo: owner/app
+    artifact:
+      image: ghcr.io/owner/app
+      tag: '{{version_number}}'
+      version_pattern: '^v\d+\.\d+\.\d+$'
+      cosign:
+        identity: https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main
+        issuer: https://token.actions.githubusercontent.com
+    environments:
+      production:
+        allow_github_deployments:
+          - creators: ['github-actions[bot]']
+        target:
+          type: script
+          command: [/usr/local/bin/deploy, production]
+        then:
+          - name: frontend
+            artifact:
+              image: ghcr.io/owner/web
+            target:
+              type: webhook
+              url: https://hooks.example.com/deploy
+              secret_env: HOOK_SECRET
+"#;
+
+const PANEL_SECRET: &str = "panel-webhook-secret";
+
+struct StepsServer {
+    app: Arc<App<StepBackends>>,
+    mock: Arc<MockGitHubState>,
+    url: String,
+}
+
+/// `account` is the one the App of the panel is installed on.
+async fn steps_server(account: &str) -> StepsServer {
+    use base64::Engine as _;
+    let (api_base, mock) = start_mock_github().await;
+    let store = Store::open_in_memory().expect("store");
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(KEY)
+    );
+    let integration = json!([{
+        "app_id": 4242,
+        "installation_id": 9999,
+        "account_login": account,
+        "app_slug": "deploymatic-test",
+        "api_base": api_base,
+        "private_key_pem": pem,
+        "webhook_secret": PANEL_SECRET,
+    }]);
+    store
+        .set_admin_setting("github", &integration.to_string(), 1)
+        .expect("setting");
+    let app = Arc::new(
+        App::<StepBackends>::new(
+            Config::from_yaml(STEPS_YAML).expect("config"),
+            Fetcher,
+            NumberResolver,
+            FrontendVerifier,
+            StepRunner::default(),
+            NoopMailer,
+            deploymatic::OptionalGitHubReporter::Disabled,
+            NoopNotifier,
+            store,
+        )
+        .expect("app"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let service = router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    StepsServer {
+        app,
+        mock,
+        url: format!("http://{addr}/v1/webhooks/github"),
+    }
+}
+
+impl StepsServer {
+    async fn deployment(&self, id: u64, git_ref: &str, payload: Value) -> StatusCode {
+        let body = serde_json::to_vec(&json!({
+            "action": "created",
+            "repository": { "full_name": "owner/app" },
+            "deployment": {
+                "id": id,
+                "environment": "production",
+                "ref": git_ref,
+                "creator": { "login": "github-actions[bot]" },
+                "payload": payload,
+            }
+        }))
+        .expect("json");
+        let sig = deploymatic::hmac_sha256_hex(PANEL_SECRET.as_bytes(), &body);
+        reqwest::Client::new()
+            .post(&self.url)
+            .header("x-github-event", "deployment")
+            .header("x-github-delivery", format!("steps-{id}"))
+            .header("x-hub-signature-256", format!("sha256={sig}"))
+            .body(body)
+            .send()
+            .await
+            .expect("webhook")
+            .status()
+    }
+
+    async fn finished(&self, id: i64) -> deploymatic_store::DeployRecord {
+        for _ in 0..200 {
+            let deploy = self.app.store.get(id).expect("get").expect("deploy");
+            if deploy.finished_at.is_some() {
+                // The last report to GitHub follows the record.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                return deploy;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("deploy {id} did not finish");
+    }
+
+    fn states(&self, id: u64) -> Vec<String> {
+        let statuses = self.mock.statuses.lock().expect("lock");
+        statuses
+            .iter()
+            .filter(|(repo, i, _)| repo == "owner/app" && *i == id)
+            .map(|(_, _, state)| state.clone())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_github_deployment_runs_every_step_and_is_marked_through_the_panel_app() {
+    let server = steps_server("Owner").await;
+    let status = server.deployment(700, "v1.2.3", json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let deploy = server.finished(1).await;
+    assert_eq!(deploy.error, None);
+
+    let (backend, frontend) = (
+        format!("sha256:b{:0>63}", 123),
+        format!("sha256:f{:0>63}", 123),
+    );
+    assert_eq!(
+        *server.app.runner.jobs.lock().expect("lock"),
+        [
+            ("script", "ghcr.io/owner/app".into(), backend.clone()),
+            ("webhook", "ghcr.io/owner/web".into(), frontend.clone()),
+        ]
+    );
+    assert_eq!(deploy.digest, Some(backend));
+    let steps = server.app.store.steps(1).expect("steps");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        (steps[0].name.as_str(), &steps[0].digest, steps[0].succeeded),
+        ("frontend", &frontend, Some(true))
+    );
+    assert_eq!(server.states(700), ["queued", "in_progress", "success"]);
+    // It marks the deployment it was asked with; it does not create another.
+    assert!(server.mock.created.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_step_fails_the_github_deployment() {
+    let server = steps_server("owner").await;
+    server.app.runner.fail_webhook.store(true, Ordering::SeqCst);
+    server.deployment(701, "v1.2.3", json!({})).await;
+    let error = server.finished(1).await.error.expect("error");
+    assert!(error.contains("step frontend failed"), "{error}");
+    assert!(error.contains("no route to host"), "{error}");
+    let steps = server.app.store.steps(1).expect("steps");
+    assert_eq!(steps[0].succeeded, Some(false));
+    assert_eq!(server.states(701), ["queued", "in_progress", "failure"]);
+}
+
+#[tokio::test]
+async fn nothing_is_delivered_when_the_artifact_of_a_step_is_not_signed() {
+    let server = steps_server("owner").await;
+    server.deployment(702, "v6.6.6", json!({})).await;
+    let error = server.finished(1).await.error.expect("error");
+    assert!(error.starts_with("step frontend: "), "{error}");
+    assert!(server.app.runner.jobs.lock().expect("lock").is_empty());
+    assert_eq!(server.app.store.steps(1).expect("steps")[0].succeeded, None);
+    assert_eq!(server.states(702), ["queued", "in_progress", "failure"]);
+}
+
+#[tokio::test]
+async fn deployments_deploymatic_created_do_not_start_another_deploy() {
+    let server = steps_server("owner").await;
+    let status = server
+        .deployment(703, "v1.2.3", json!({ "deploymatic_id": 5 }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(server.app.store.get(1).expect("get").is_none());
+    assert_eq!(server.app.store.denial_count().expect("denials"), 0);
+}
+
+#[tokio::test]
+async fn an_app_installed_on_another_account_reports_nothing() {
+    let server = steps_server("somebody-else").await;
+    server.deployment(704, "v1.2.3", json!({})).await;
+    assert_eq!(server.finished(1).await.error, None);
+    assert_eq!(server.mock.token_requests.load(Ordering::SeqCst), 0);
+    assert!(server.states(704).is_empty());
+}

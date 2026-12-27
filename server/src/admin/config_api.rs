@@ -1836,6 +1836,42 @@ pub(crate) async fn github_release_api_auth<B: Backends>(
     }
 }
 
+/// Reports deployments of `repo` with a connected App installed on its owner: `Ok(None)`
+/// when there is none.
+pub(crate) async fn github_deployment_reporter<B: Backends>(
+    app: &App<B>,
+    repo: &str,
+) -> Result<Option<crate::github::GitHubReporter>, String> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Ok(None);
+    };
+    let raw = app
+        .with_store(|s| s.get_admin_setting("github"))
+        .await
+        .map_err(|e| e.to_string())?;
+    for g in parse_github_integrations(raw)
+        .iter()
+        .filter(|g| g.is_connected())
+    {
+        let Some((installation_id, _)) = g
+            .all_installations()
+            .into_iter()
+            .find(|(_, account)| account.is_some_and(|a| a.eq_ignore_ascii_case(owner)))
+        else {
+            continue;
+        };
+        return crate::github::GitHubReporter::for_repo(
+            g.app_id,
+            installation_id,
+            g.private_key_pem.as_deref().unwrap_or(""),
+            g.effective_api_base(),
+            name,
+        )
+        .map(Some);
+    }
+    Ok(None)
+}
+
 async fn integrations_github_branches_get<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,

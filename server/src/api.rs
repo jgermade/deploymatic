@@ -267,6 +267,7 @@ async fn create_deploy<B: Backends>(
             actor,
             trigger,
             pinned_digest: None,
+            rollback_of: None,
             github_deployment_id: request.github_deployment_id,
         },
     ));
@@ -648,6 +649,7 @@ async fn custom_webhook_handler<B: Backends>(
             actor,
             trigger,
             pinned_digest: None,
+            rollback_of: None,
             github_deployment_id: None,
         },
     ));

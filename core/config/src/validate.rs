@@ -7,8 +7,8 @@ use regex::Regex;
 
 use crate::ValidationError;
 use crate::schema::{
-    AdminConfig, AllowRule, Artifact, Config, GitHubAppConfig, Issuer, Notification,
-    RegistryAuthConfig, Target,
+    AdminConfig, AllowRule, Artifact, Config, CosignIdentity, GitHubAppConfig, Issuer,
+    Notification, RegistryAuthConfig, Target,
 };
 
 /// Claims checked by dedicated fields or by token validation itself; listing them
@@ -219,13 +219,31 @@ impl Config {
                         }
                     }
                 }
-                if env.allow.is_empty() {
-                    errors.push(format!("{env_path}.allow"), "at least one rule is required");
+                if env.allow.is_empty() && env.allow_github_deployments.is_empty() {
+                    errors.push(
+                        format!("{env_path}.allow"),
+                        "at least one rule is required (here or in allow_github_deployments)",
+                    );
                 }
                 for (i, rule) in env.allow.iter().enumerate() {
                     check_allow_rule(&mut errors, &format!("{env_path}.allow[{i}]"), rule, self);
                 }
                 check_target(&mut errors, &format!("{env_path}.target"), &env.target);
+                let mut step_names = HashSet::new();
+                for (i, step) in env.then.iter().enumerate() {
+                    let step_path = format!("{env_path}.then[{i}]");
+                    if !step_names.insert(step.name.as_str()) {
+                        errors.push(format!("{step_path}.name"), "is used by another step");
+                    }
+                    if let Some(artifact) = &step.artifact {
+                        let path = format!("{step_path}.artifact");
+                        check_image(&mut errors, &path, &artifact.image, artifact.tag.as_deref());
+                        if let Some(cosign) = &artifact.cosign {
+                            check_cosign(&mut errors, &path, cosign);
+                        }
+                    }
+                    check_target(&mut errors, &format!("{step_path}.target"), &step.target);
+                }
             }
         }
 
@@ -597,16 +615,46 @@ fn check_issuer(errors: &mut Errors, path: &str, issuer: &Issuer) {
 }
 
 fn check_artifact(errors: &mut Errors, path: &str, artifact: &Artifact) {
-    if !IMAGE_RE.is_match(&artifact.image) {
+    check_image(errors, path, &artifact.image, artifact.tag.as_deref());
+    check_cosign(errors, path, &artifact.cosign);
+}
+
+fn check_image(errors: &mut Errors, path: &str, image: &str, tag: Option<&str>) {
+    if !IMAGE_RE.is_match(image) {
         errors.push(
             format!("{path}.image"),
             "must be an OCI repository like registry/owner/name, without tag or digest",
         );
     }
-    if !is_clean(&artifact.cosign.identity) {
+    if tag.is_some_and(|t| !is_valid_tag_template(t)) {
+        errors.push(
+            format!("{path}.tag"),
+            "must be {{version}} or {{version_number}}, optionally with letters, digits, \
+             '.', '_' or '-' around it",
+        );
+    }
+}
+
+/// One version placeholder, so a deploy never takes a fixed tag, and tag characters.
+fn is_valid_tag_template(value: &str) -> bool {
+    ["{{version}}", "{{version_number}}"]
+        .iter()
+        .filter_map(|placeholder| value.split_once(placeholder))
+        .any(|(before, after)| {
+            !before.starts_with(['.', '-'])
+                && before.len() + after.len() <= 64
+                && before
+                    .bytes()
+                    .chain(after.bytes())
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+fn check_cosign(errors: &mut Errors, path: &str, cosign: &CosignIdentity) {
+    if !is_clean(&cosign.identity) {
         errors.push(format!("{path}.cosign.identity"), "must not be empty");
     }
-    if !is_https_url(&artifact.cosign.issuer) {
+    if !is_https_url(&cosign.issuer) {
         errors.push(format!("{path}.cosign.issuer"), "must be an https:// URL");
     }
 }

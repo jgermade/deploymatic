@@ -56,6 +56,12 @@ pub struct DeploymentTarget<'a> {
 
 /// Reports deploy lifecycle events to GitHub. Replaced with a fake in tests.
 pub trait DeploymentReporter: Send + Sync {
+    /// Whether it reports at all. When it does not, a GitHub App connected in the panel
+    /// is used instead, if there is one.
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
     fn create_deployment(
         &self,
         target: &DeploymentTarget<'_>,
@@ -76,6 +82,10 @@ pub trait DeploymentReporter: Send + Sync {
 pub struct NoopReporter;
 
 impl DeploymentReporter for NoopReporter {
+    fn is_enabled(&self) -> bool {
+        false
+    }
+
     async fn create_deployment(
         &self,
         _target: &DeploymentTarget<'_>,
@@ -106,6 +116,9 @@ pub struct GitHubReporter {
     installation_id: u64,
     api_base: String,
     encoding_key: EncodingKey,
+    /// Name of the only repository its tokens are for, and with no permission but
+    /// `deployments: write`. `None`: all the installation gives.
+    only_repo: Option<String>,
     client: reqwest::Client,
     token_cache: Mutex<Option<CachedToken>>,
 }
@@ -157,9 +170,34 @@ impl GitHubReporter {
             installation_id: cfg.installation_id,
             api_base: cfg.api_base.clone(),
             encoding_key,
+            only_repo: None,
             client,
             token_cache: Mutex::new(None),
         })
+    }
+
+    /// A reporter for one repository of an App connected in the panel.
+    pub(crate) fn for_repo(
+        app_id: u64,
+        installation_id: u64,
+        pem: &str,
+        api_base: &str,
+        repo_name: &str,
+    ) -> Result<Self, String> {
+        if !is_valid_github_segment(repo_name) {
+            return Err("invalid GitHub repository name".into());
+        }
+        let cfg = GitHubAppConfig {
+            app_id,
+            installation_id,
+            private_key_path: std::path::PathBuf::new(),
+            api_base: api_base.trim_end_matches('/').to_owned(),
+            webhook_secret_env: None,
+        };
+        let der = decode_rsa_pem_to_der(pem)?;
+        let mut reporter = Self::with_encoding_key(&cfg, EncodingKey::from_rsa_der(&der))?;
+        reporter.only_repo = Some(repo_name.to_owned());
+        Ok(reporter)
     }
 
     fn sign_app_jwt(&self, now_secs: u64) -> Result<String, String> {
@@ -186,12 +224,19 @@ impl GitHubReporter {
             "{}/app/installations/{}/access_tokens",
             self.api_base, self.installation_id
         );
-        let res = self
+        let mut req = self
             .client
             .post(&url)
             .bearer_auth(&jwt)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION);
+        if let Some(repo) = &self.only_repo {
+            req = req.json(&json!({
+                "repositories": [repo],
+                "permissions": { "deployments": "write" },
+            }));
+        }
+        let res = req
             .send()
             .await
             .map_err(|e| format!("GitHub installation token request failed: {e}"))?;
@@ -696,6 +741,10 @@ impl OptionalGitHubReporter {
 }
 
 impl DeploymentReporter for OptionalGitHubReporter {
+    fn is_enabled(&self) -> bool {
+        matches!(self, Self::Enabled(_))
+    }
+
     async fn create_deployment(
         &self,
         target: &DeploymentTarget<'_>,
@@ -753,6 +802,8 @@ struct WebhookDeployment {
     sha: Option<String>,
     #[serde(default)]
     creator: Option<WebhookUser>,
+    #[serde(default)]
+    payload: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -892,6 +943,12 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
         return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
     }
 
+    // GitHub also announces the deployments DeployMatic creates to report deploys that
+    // something else started: taking one as a request would deploy the same thing again.
+    if payload.deployment.payload.get("deploymatic_id").is_some() {
+        return (StatusCode::OK, Json(json!({ "ignored": true }))).into_response();
+    }
+
     let creator = payload
         .deployment
         .creator
@@ -1017,6 +1074,7 @@ pub(crate) async fn webhook_handler<B: crate::Backends>(
             actor,
             trigger: dep_trigger,
             pinned_digest: None,
+            rollback_of: None,
             github_deployment_id: Some(gh_deployment_id),
         },
     ));
@@ -1239,6 +1297,7 @@ async fn handle_ref_webhook<B: crate::Backends>(
                 actor: actor_clone,
                 trigger: trigger_ctx.clone(),
                 pinned_digest: None,
+                rollback_of: None,
                 github_deployment_id: None,
             },
         ));
