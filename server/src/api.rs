@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use deploymatic_artifact::RegistryCredentials;
 use deploymatic_policy::{Action, Claims, authorize};
 use deploymatic_store::{DeployRecord, NewDeploy};
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,36 @@ struct DeployRequest {
     version: String,
     #[serde(default)]
     github_deployment_id: Option<u64>,
+    /// `GITHUB_TOKEN` of the calling job, to read private packages of ghcr.io during this
+    /// deploy only. Not sent to any other registry, stored or logged.
+    #[serde(default)]
+    github_token: Option<GithubToken>,
+}
+
+/// Host the caller's `GITHUB_TOKEN` is for.
+const GITHUB_REGISTRY: &str = "ghcr.io";
+
+/// A token in a request; it is refused when it cannot be one, and `Debug` does not show it.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct GithubToken(String);
+
+impl TryFrom<String> for GithubToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if (1..=4096).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()) {
+            Ok(Self(value))
+        } else {
+            Err("invalid github_token")
+        }
+    }
+}
+
+impl std::fmt::Debug for GithubToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GithubToken(<redacted>)")
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -268,6 +299,10 @@ async fn create_deploy<B: Backends>(
             trigger,
             pinned_digest: None,
             rollback_of: None,
+            registries: request
+                .github_token
+                .map(|t| RegistryCredentials::single(GITHUB_REGISTRY, "x-access-token", &t.0))
+                .unwrap_or_default(),
             github_deployment_id: request.github_deployment_id,
         },
     ));
@@ -650,6 +685,7 @@ async fn custom_webhook_handler<B: Backends>(
             trigger,
             pinned_digest: None,
             rollback_of: None,
+            registries: Default::default(),
             github_deployment_id: None,
         },
     ));

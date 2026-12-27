@@ -10,7 +10,9 @@ use deploymatic::{
     App, Backends, CodeUse, Job, Mailer, NoopMailer, NoopNotifier, NoopReporter, SmtpSettings,
     TargetRunner, router,
 };
-use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, Resolver, SignatureVerifier,
+};
 use deploymatic_config::{AdminRole, Config, Target};
 use deploymatic_oidc::{JwksFetcher, OidcError};
 use deploymatic_store::{Denial, NewDeploy, Status, Store};
@@ -111,7 +113,12 @@ struct CountingResolver {
 }
 
 impl Resolver for CountingResolver {
-    async fn resolve(&self, _image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        _image: &str,
+        tag: &str,
+        _: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Digest::parse(&digest_for(tag))
     }
@@ -128,6 +135,7 @@ impl SignatureVerifier for RecordingVerifier {
         image: &str,
         digest: &Digest,
         _identity: &CosignIdentity,
+        _: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         self.verified
             .lock()

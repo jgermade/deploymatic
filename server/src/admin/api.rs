@@ -1135,6 +1135,7 @@ async fn deploy_rollback<B: Backends>(
             },
             pinned_digest: Some(digest),
             rollback_of: Some(source_id),
+            registries: Default::default(),
             github_deployment_id: None,
         },
     ));
@@ -1305,6 +1306,7 @@ async fn deploy_dispatch<B: Backends>(
             trigger,
             pinned_digest: None,
             rollback_of: None,
+            registries: Default::default(),
             github_deployment_id: None,
         },
     ));

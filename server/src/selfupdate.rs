@@ -651,13 +651,13 @@ impl Release<'_> {
 
         progress("Verifying the signature of the new version.").await;
         let digest = resolver
-            .resolve(self.chart, &version.to_string())
+            .resolve(self.chart, &version.to_string(), &Default::default())
             .await
             .map_err(|e| e.to_string())?;
         let mut verified = Err("no signer".to_owned());
         for identity in signer_identities(version) {
             verified = verifier
-                .verify(self.chart, &digest, &identity)
+                .verify(self.chart, &digest, &identity, &Default::default())
                 .await
                 .map_err(|e| e.to_string());
             if verified.is_ok() {

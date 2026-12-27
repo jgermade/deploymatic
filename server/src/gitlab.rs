@@ -557,6 +557,7 @@ pub async fn webhook_handler<B: Backends>(
                 trigger,
                 pinned_digest: None,
                 rollback_of: None,
+                registries: Default::default(),
                 github_deployment_id: None,
             },
         ));

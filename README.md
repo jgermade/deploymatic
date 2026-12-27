@@ -125,6 +125,25 @@ repository's owner, or `github:` in YAML, which wins.
 Deploys started in any other way create a deployment of their own to report to. DeployMatic
 ignores the event of those, so they do not deploy twice.
 
+A workflow can also create the deployment and ask for the deploy itself, with its OIDC
+identity, so that `allow` decides which workflow may:
+
+```json
+{
+  "project": "app", "environment": "production", "version": "v1.2.3",
+  "github_deployment_id": 123, "github_token": "<GITHUB_TOKEN of the job>"
+}
+```
+
+`POST /v1/deploys` with this reports to that deployment. `github_token` (optional) reads
+private packages of `ghcr.io` during this deploy, instead of a credential in `registries`.
+It needs `packages: read` and nothing else, and it stops working when the job ends, so the
+job has to wait. It is sent to `ghcr.io` only, kept in memory (and in the temporary `0600`
+file that cosign and Helm read) and never stored; a later rollback from the panel does not
+have it. Create the deployment with the payload `{"deploymatic": "api"}`, so that its event
+is not taken as a second request. Never put a token in that payload: anyone who can read the
+repository can read it.
+
 Whoever may create deployments in the repository can ask for any version that
 `version_pattern` accepts and that is signed, older ones included. `creators` narrows it:
 `github-actions[bot]` is any of its workflows with `deployments: write`.

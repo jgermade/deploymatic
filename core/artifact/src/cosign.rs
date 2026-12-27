@@ -122,6 +122,7 @@ impl SignatureVerifier for CosignVerifier {
         image: &str,
         digest: &Digest,
         identity: &CosignIdentity,
+        job: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         let reference = pinned_reference(image, digest);
         let fail = |message: String| ArtifactError::Verification {
@@ -131,6 +132,7 @@ impl SignatureVerifier for CosignVerifier {
 
         let temp_auth = self
             .credentials
+            .with(job)
             .docker_config_for_image(image)
             .map_err(|e| fail(format!("cannot create temporary DOCKER_CONFIG: {e}")))?;
 

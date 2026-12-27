@@ -8,7 +8,9 @@ use std::time::Duration;
 use deploymatic::{
     App, Backends, Job, NoopMailer, NoopNotifier, NoopReporter, TargetRunner, router,
 };
-use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, Resolver, SignatureVerifier,
+};
 use deploymatic_config::{Config, Target};
 use deploymatic_oidc::{JwksFetcher, OidcError};
 use deploymatic_store::Store;
@@ -62,6 +64,9 @@ projects:
 
 // ---------------------------------------------------------------- fakes
 
+/// Credentials the resolver and the verifier were given, by every test.
+static REGISTRIES_SEEN: Mutex<Vec<RegistryCredentials>> = Mutex::new(Vec::new());
+
 struct Fetcher;
 
 impl JwksFetcher for Fetcher {
@@ -81,7 +86,13 @@ fn digest_for(version: &str) -> String {
 }
 
 impl Resolver for FakeResolver {
-    async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        image: &str,
+        tag: &str,
+        job: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
+        REGISTRIES_SEEN.lock().expect("lock").push(job.clone());
         if tag == "v9.9.9" {
             return Err(ArtifactError::Resolve {
                 reference: format!("{image}:{tag}"),
@@ -103,7 +114,9 @@ impl SignatureVerifier for FakeVerifier {
         image: &str,
         digest: &Digest,
         identity: &CosignIdentity,
+        job: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
+        REGISTRIES_SEEN.lock().expect("lock").push(job.clone());
         assert_eq!(
             identity.identity,
             "https://github.com/owner/app/.github/workflows/build.yml@refs/heads/main"
@@ -173,6 +186,10 @@ struct Harness {
 }
 
 async fn start(delay_ms: u64) -> Harness {
+    start_with_store(delay_ms, Store::open_in_memory().expect("store")).await
+}
+
+async fn start_with_store(delay_ms: u64, store: Store) -> Harness {
     let verifier = FakeVerifier {
         verified: Mutex::new(Vec::new()),
     };
@@ -190,7 +207,7 @@ async fn start(delay_ms: u64) -> Harness {
             NoopMailer,
             NoopReporter,
             NoopNotifier,
-            Store::open_in_memory().expect("store"),
+            store,
         )
         .expect("app"),
     );
@@ -585,4 +602,83 @@ async fn reload_config_updates_environments_and_rejects_restart_only_changes() {
         h.app.config().server.database,
         std::path::PathBuf::from("/unused.db")
     );
+}
+
+#[tokio::test]
+async fn the_github_token_of_a_job_reads_ghcr_during_its_deploy_and_is_not_kept() {
+    const TOKEN: &str = "ghs_shortLivedTokenOfTheJob";
+    let path = std::env::temp_dir().join(format!("deploymatic-ghtoken-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let h = start_with_store(0, Store::open(&path).expect("store")).await;
+
+    let mut body = request("production", "v1.0.0");
+    body["github_token"] = json!(TOKEN);
+    let (status, _) = h.deploy(&token(PROD_SUB), body).await;
+    assert_eq!(status, 202);
+    for _ in 0..100 {
+        if h.app
+            .store
+            .get(1)
+            .expect("get")
+            .expect("deploy")
+            .finished_at
+            .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Every part of the deploy got it: tag, signature and target.
+    let config_for = |creds: &RegistryCredentials, image: &str| {
+        creds
+            .docker_config_for_image(image)
+            .expect("config")
+            .map(|c| std::fs::read_to_string(c.file()).expect("read"))
+    };
+    let auth = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{TOKEN}"))
+    };
+    let seen = REGISTRIES_SEEN.lock().expect("lock").clone();
+    let with_token = seen
+        .iter()
+        .filter(|c| config_for(c, "ghcr.io/owner/app").is_some_and(|c| c.contains(&auth)))
+        .count();
+    assert_eq!(with_token, 2, "resolve and verify");
+    let job = h.app.runner.jobs.lock().expect("lock")[0].clone();
+    assert!(config_for(&job.registries, "ghcr.io/owner/app").is_some_and(|c| c.contains(&auth)));
+    // No other registry gets it.
+    assert!(config_for(&job.registries, "registry.example.com/owner/app").is_none());
+
+    assert!(!format!("{job:?}").contains(TOKEN));
+    for file in ["", "-wal"] {
+        let bytes = std::fs::read(format!("{}{file}", path.display())).unwrap_or_default();
+        let found = bytes.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes());
+        assert!(!found, "token in the database{file}");
+    }
+    for file in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{file}", path.display()));
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_github_token_is_refused_without_repeating_it() {
+    let h = start(0).await;
+    for bad in ["", "two words", "line\nbreak"] {
+        let mut body = request("production", "v1.0.0");
+        body["github_token"] = json!(bad);
+        let res = h
+            .http
+            .post(format!("{}/v1/deploys", h.base))
+            .bearer_auth(token(PROD_SUB))
+            .json(&body)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(res.status(), 422, "{bad:?}");
+        let text = res.text().await.expect("text");
+        assert!(bad.is_empty() || !text.contains(bad), "{text}");
+    }
+    assert!(h.app.store.get(1).expect("get").is_none());
 }

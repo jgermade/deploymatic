@@ -7,7 +7,9 @@ use std::sync::Mutex;
 
 use deploymatic::now;
 use deploymatic::selfupdate::{Channel, Phase, Release, updater_tick};
-use deploymatic_artifact::{ArtifactError, CosignIdentity, Digest, Resolver, SignatureVerifier};
+use deploymatic_artifact::{
+    ArtifactError, CosignIdentity, Digest, RegistryCredentials, Resolver, SignatureVerifier,
+};
 use serde_json::{Value, json};
 
 const ID: &str = "0123456789abcdef";
@@ -159,7 +161,12 @@ async fn the_updater_reports_what_it_cannot_start() {
 struct Tag;
 
 impl Resolver for Tag {
-    async fn resolve(&self, image: &str, tag: &str) -> Result<Digest, ArtifactError> {
+    async fn resolve(
+        &self,
+        image: &str,
+        tag: &str,
+        _: &RegistryCredentials,
+    ) -> Result<Digest, ArtifactError> {
         assert_eq!((image, tag), ("ghcr.io/owner/chart", "999.0.0"));
         Digest::parse(&format!("sha256:{}", "c".repeat(64)))
     }
@@ -174,6 +181,7 @@ impl SignatureVerifier for SignedBy {
         image: &str,
         digest: &Digest,
         identity: &CosignIdentity,
+        _: &RegistryCredentials,
     ) -> Result<(), ArtifactError> {
         self.1.lock().expect("lock").push(identity.identity.clone());
         if identity.identity.ends_with(self.0) {
