@@ -24,8 +24,9 @@ pub use schema::{
 pub use source::project_sources;
 pub use types::{Name, VersionPattern};
 pub use validate::{
-    is_valid_cloudflare_account_id, is_valid_cloudflare_branch, is_valid_cloudflare_project,
-    is_valid_email, is_valid_host, sub_pattern_error,
+    claim_error, is_valid_cloudflare_account_id, is_valid_cloudflare_branch,
+    is_valid_cloudflare_project, is_valid_email, is_valid_host, is_valid_image,
+    is_valid_tag_template, sub_pattern_error, target_errors,
 };
 
 /// A single cross-field validation failure, located by its path in the document.

@@ -51,8 +51,11 @@ export const newTargetForm = (kind = "ssh") => ({
   helmRelease: "",
   helmNamespace: "prod",
   helmChart: "",
+  helmChartVersion: "",
+  helmReuse: false,
   helmSetImage: "image.repository",
   helmSetDigest: "image.digest",
+  helmTimeout: "",
   webhookUrl: "",
   webhookSecret: "",
   scriptCommand: "/usr/local/bin/deploy",
@@ -99,8 +102,11 @@ export const formFromTarget = (t) => {
     f.helmRelease = c.release || "";
     f.helmNamespace = c.namespace || "";
     f.helmChart = c.chart || "";
-    f.helmSetImage = c.set_image || "image.repository";
-    f.helmSetDigest = c.set_digest || "image.digest";
+    f.helmChartVersion = c.chart_version || "";
+    f.helmReuse = Boolean(c.reuse_values);
+    f.helmSetImage = c.set_image || "";
+    f.helmSetDigest = c.set_digest || "";
+    f.helmTimeout = c.timeout_secs ? String(c.timeout_secs) : "";
   } else if (t.kind === "webhook") {
     f.webhookUrl = c.url || "";
     f.webhookSecret = c.secret_ref || "";
@@ -150,8 +156,11 @@ export const buildConfig = (f) => {
         release: f.helmRelease.trim(),
         namespace: f.helmNamespace.trim(),
         chart: f.helmChart.trim(),
-        set_image: f.helmSetImage.trim(),
-        set_digest: f.helmSetDigest.trim(),
+        chart_version: f.helmChartVersion.trim() || null,
+        reuse_values: f.helmReuse,
+        set_image: f.helmSetImage.trim() || null,
+        set_digest: f.helmSetDigest.trim() || null,
+        timeout_secs: Number(f.helmTimeout) || null,
       };
     case "webhook":
       return f.webhookSecret
@@ -160,6 +169,24 @@ export const buildConfig = (f) => {
     default:
       return { command: list(f.scriptCommand) };
   }
+};
+
+/**
+ * Values for DeployMatic's own Helm chart that let it deploy into a namespace. The panel
+ * only shows them: a server that could widen its own rights would have the whole cluster.
+ */
+export const rbacValues = (f) => {
+  const helm = f.kind === "helm";
+  const ns = (helm ? f.helmNamespace : f.k8sNamespace).trim() || "my-namespace";
+  return [
+    "rbac:",
+    "  namespaces:",
+    `    - name: ${ns}`,
+    ...(helm
+      ? ["      rules:", '        - apiGroups: ["*"]', '          resources: ["*"]', '          verbs: ["*"]']
+      : []),
+    "",
+  ].join("\n");
 };
 
 /** The request body for POST /api/admin/targets. */

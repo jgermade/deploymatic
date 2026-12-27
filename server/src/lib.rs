@@ -66,7 +66,7 @@ pub struct App<B: Backends> {
     ui_gitlab_webhook_secrets: RwLock<Vec<Vec<u8>>>,
     managed_gitlab_triggers: RwLock<Vec<gitlab::GitLabTriggerRule>>,
     managed_transforms: RwLock<HashMap<String, Vec<TransformStep>>>,
-    managed_ssh_identities: RwLock<HashMap<(String, String), std::path::PathBuf>>,
+    managed_ssh_identities: RwLock<runtime_overlay::SshIdentities>,
     managed_fetches: RwLock<HashMap<String, FetchSource>>,
     pub(crate) rate_limiter: RateLimiter,
     pub(crate) rate_limits: RateLimits,
@@ -208,16 +208,22 @@ impl<B: Backends> App<B> {
             .unwrap_or_default()
     }
 
-    /// Returns the dedicated SSH private key path for `(project, environment)`, if any.
+    /// Returns the dedicated SSH private key path of an environment's target, or of the
+    /// target of one of its steps, if any.
     pub(crate) fn ssh_identity_for(
         &self,
         project: &str,
         environment: &str,
+        step: Option<&str>,
     ) -> Option<std::path::PathBuf> {
         self.managed_ssh_identities
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(project.to_owned(), environment.to_owned()))
+            .get(&(
+                project.to_owned(),
+                environment.to_owned(),
+                step.map(str::to_owned),
+            ))
             .cloned()
     }
 

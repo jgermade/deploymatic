@@ -303,6 +303,8 @@ pub struct ManifestConversion {
 /// Repository metadata returned by `GET /installation/repositories`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubRepoInfo {
+    /// Kept when the repository is renamed or moved, unlike `full_name`.
+    pub id: Option<u64>,
     pub full_name: String,
     pub default_branch: String,
     pub private: bool,
@@ -594,6 +596,7 @@ pub async fn list_installation_repos(
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
             repos.push(GitHubRepoInfo {
+                id: item.get("id").and_then(serde_json::Value::as_u64),
                 full_name: full_name.to_owned(),
                 default_branch,
                 private,

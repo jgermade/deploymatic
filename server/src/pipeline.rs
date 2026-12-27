@@ -345,7 +345,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         digest: digest.to_string(),
         trigger: deploy.trigger.clone(),
         transforms: app.transforms_for(&deploy.project),
-        ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment),
+        ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment, None),
         fetch,
         registries: deploy.registries.clone(),
     };
@@ -355,9 +355,22 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         let job = Job {
             image: step.image.to_owned(),
             digest: step.digest.to_string(),
-            transforms: Vec::new(),
-            ssh_identity_file: None,
-            fetch: None,
+            // The project's fetch and transforms are those of its own artifact.
+            transforms: if step.own_artifact {
+                Vec::new()
+            } else {
+                job.transforms.clone()
+            },
+            ssh_identity_file: app.ssh_identity_for(
+                &deploy.project,
+                &deploy.environment,
+                Some(step.name),
+            ),
+            fetch: if step.own_artifact {
+                None
+            } else {
+                job.fetch.clone()
+            },
             ..job.clone()
         };
         let result = app.runner.run(step.target, &job).await;
@@ -391,6 +404,8 @@ struct ResolvedStep<'a> {
     digest: Digest,
     cosign: &'a CosignIdentity,
     target: &'a Target,
+    /// Delivers its own artifact, not the project's.
+    own_artifact: bool,
 }
 
 /// Pins the digest of every step and records them. A rollback takes the ones of the
@@ -443,6 +458,7 @@ async fn resolve_steps<'a, B: Backends>(
             digest,
             cosign,
             target: &step.target,
+            own_artifact: step.artifact.is_some(),
         });
     }
     let id = deploy.id;

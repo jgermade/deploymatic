@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 use deploymatic_config::{
     AdminRole, AllowRule, Artifact, Config, CosignIdentity, Environment, GitHubAppConfig,
-    GitHubDeploymentRule, Name, Project, SecretRef, SecretValue, Target, VersionPattern,
+    GitHubDeploymentRule, Name, Project, SecretRef, SecretValue, Step, StepArtifact, Target,
+    VersionPattern, claim_error, is_valid_image, is_valid_tag_template,
 };
 use deploymatic_store::{ManagedProjectRecord, ManagedTargetRecord, Store};
 use deploymatic_targets::{FetchSource, TransformStep};
@@ -18,6 +19,9 @@ const DEFAULT_VERSION_PATTERN: &str = r"^v\d+\.\d+\.\d+$";
 const DEFAULT_COSIGN_ISSUER: &str = "https://token.actions.githubusercontent.com";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 
+/// SSH key files by project, environment and step (`None`: its first target).
+pub(crate) type SshIdentities = HashMap<(String, String, Option<String>), PathBuf>;
+
 /// Result of applying the SQLite UI-managed overlay on top of a base YAML config.
 pub(crate) struct EffectiveOverlay {
     pub config: Config,
@@ -25,7 +29,7 @@ pub(crate) struct EffectiveOverlay {
     pub gitlab_webhook_secrets: Vec<Vec<u8>>,
     pub gitlab_triggers: Vec<crate::gitlab::GitLabTriggerRule>,
     pub transforms: HashMap<String, Vec<TransformStep>>,
-    pub ssh_identities: HashMap<(String, String), PathBuf>,
+    pub ssh_identities: SshIdentities,
     pub fetches: HashMap<String, FetchSource>,
 }
 
@@ -69,6 +73,7 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
     let mut gitlab_triggers = Vec::new();
     if let Ok(managed_projects) = store.list_managed_projects() {
         let default_aud = default_oidc_audience(&cfg);
+        let mut oidc_repos = Vec::new();
 
         for rec in managed_projects {
             if let Ok(val) = serde_json::from_str::<Value>(&rec.config_json) {
@@ -80,10 +85,12 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                     fetches.insert(rec.name.clone(), fetch_src);
                 }
                 let deliveries = extract_deliveries(&val);
-                for (env_raw, target_name) in &deliveries {
-                    if let Some(key_path) = target_ssh_keys.get(target_name) {
-                        ssh_identities
-                            .insert((rec.name.clone(), env_raw.clone()), key_path.clone());
+                for d in &deliveries {
+                    if let Some(key_path) = target_ssh_keys.get(&d.target) {
+                        ssh_identities.insert(
+                            (rec.name.clone(), d.environment.clone(), d.step.clone()),
+                            key_path.clone(),
+                        );
                     }
                 }
                 let default_env = val
@@ -91,14 +98,34 @@ pub(crate) fn build_effective_config(base: &Config, store: &Store) -> EffectiveO
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| deliveries.first().map(|(e, _)| e.as_str()))
+                    .or_else(|| deliveries.first().map(|d| d.environment.as_str()))
                     .unwrap_or("production");
                 gitlab_triggers.extend(extract_gitlab_triggers(&rec.name, default_env, &val));
             }
             if let Some((name, project)) =
                 convert_managed_project(&rec, &cfg, &targets, &default_aud)
             {
+                if project.github_repo.is_none()
+                    && let Some(repo) = serde_json::from_str(&rec.config_json)
+                        .ok()
+                        .as_ref()
+                        .and_then(oidc_github_repo)
+                {
+                    oidc_repos.push((name.clone(), repo));
+                }
                 cfg.projects.insert(name, project);
+            }
+        }
+        // Only where no other project has the repository: GitHub's webhooks look a
+        // project up by it, and must keep finding the one with rules for them.
+        for (name, repo) in oidc_repos {
+            let taken = cfg.projects.values().any(|p| {
+                p.github_repo
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&repo))
+            });
+            if !taken && let Some(project) = cfg.projects.get_mut(&name) {
+                project.github_repo = Some(repo);
             }
         }
     }
@@ -563,6 +590,14 @@ fn convert_managed_project(
         }
     };
 
+    let tag = match fetch_tag(fetch) {
+        Ok(tag) => tag,
+        Err(e) => {
+            tracing::warn!(project = %rec.name, error = %e, "skipping UI-managed project with invalid tag");
+            return None;
+        }
+    };
+
     let cosign_val = fetch.get("cosign").or_else(|| val.get("cosign"));
     let cosign_identity = cosign_val
         .and_then(|c| c.get("identity"))
@@ -631,7 +666,14 @@ fn convert_managed_project(
                         .filter(|s| !s.is_empty())
                         .unwrap_or(default_aud)
                         .to_owned();
-                    let mut claims = BTreeMap::new();
+                    // Fail closed: a trigger never loses a restriction it was saved with.
+                    let mut claims = match trigger_claims(t) {
+                        Ok(claims) => claims,
+                        Err(e) => {
+                            tracing::warn!(project = %rec.name, error = %e, "skipping OIDC trigger");
+                            continue;
+                        }
+                    };
                     claims.insert("sub".to_owned(), sub_val.to_owned());
                     allow_rules.push(AllowRule {
                         issuer: issuer_name,
@@ -698,19 +740,44 @@ fn convert_managed_project(
 
     // 3. Deliveries -> Environments.
     let mut environments = BTreeMap::new();
-    for (env_raw, target_name) in extract_deliveries(&val) {
-        let Ok(env_name) = Name::try_from(env_raw.clone()) else {
+    let deliveries = extract_deliveries(&val);
+    for first in deliveries.iter().filter(|d| d.step.is_none()) {
+        let Ok(env_name) = Name::try_from(first.environment.clone()) else {
             continue;
         };
-        let Some(target) = targets.get(&target_name).cloned() else {
-            tracing::warn!(
-                project = %rec.name,
-                environment = %env_raw,
-                target = %target_name,
-                "UI-managed deploy references unknown or invalid target"
-            );
-            continue;
+        // One delivery that cannot run leaves the environment out: half of what was
+        // configured is never deployed.
+        let resolved: Result<Vec<Step>, String> = deliveries
+            .iter()
+            .filter(|d| d.environment == first.environment)
+            .map(|d| {
+                Ok(Step {
+                    name: d
+                        .step
+                        .as_ref()
+                        .map_or_else(|| Ok(env_name.clone()), |s| Name::try_from(s.clone()))
+                        .map_err(|e| e.to_string())?,
+                    artifact: delivery_artifact(&val, d)?,
+                    target: targets
+                        .get(&d.target)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown or invalid target {}", d.target))?,
+                })
+            })
+            .collect();
+        let mut then = match resolved {
+            Ok(steps) => steps,
+            Err(e) => {
+                tracing::warn!(
+                    project = %rec.name,
+                    environment = %first.environment,
+                    error = %e,
+                    "skipping environment of a UI-managed deploy"
+                );
+                continue;
+            }
         };
+        let target = then.remove(0).target;
         environments.insert(
             env_name,
             Environment {
@@ -718,7 +785,7 @@ fn convert_managed_project(
                 github_environment: None,
                 allow_github_deployments: gh_rules.clone(),
                 target,
-                then: Vec::new(),
+                then,
             },
         );
     }
@@ -732,7 +799,7 @@ fn convert_managed_project(
         Project {
             artifact: Artifact {
                 image,
-                tag: None,
+                tag,
                 version_pattern,
                 cosign: CosignIdentity {
                     identity: cosign_identity,
@@ -782,39 +849,172 @@ fn extract_triggers(val: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-pub(crate) fn extract_deliveries(val: &Value) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    if let Some(arr) = val.get("deliveries").and_then(Value::as_array) {
-        for item in arr {
-            if let (Some(env), Some(tgt)) = (
-                item.get("environment").and_then(Value::as_str),
-                item.get("target").and_then(Value::as_str),
-            ) {
-                out.push((env.trim().to_owned(), tgt.trim().to_owned()));
-            }
-        }
-        return out;
-    }
-    if let Some(single) = val.get("delivery")
-        && let (Some(env), Some(tgt)) = (
-            single.get("environment").and_then(Value::as_str),
-            single.get("target").and_then(Value::as_str),
-        )
+/// One delivery of a UI-managed deploy.
+pub(crate) struct Delivery {
+    pub environment: String,
+    pub target: String,
+    /// Image of the OCI fetch it delivers. Unset: the first fetch.
+    pub artifact: Option<String>,
+    /// `None` for the first delivery of its environment; the name of the step for the
+    /// ones that follow it, which run after it in the order they are listed.
+    pub step: Option<String>,
+}
+
+pub(crate) fn extract_deliveries(val: &Value) -> Vec<Delivery> {
+    let array = |key: &str| val.get(key).and_then(Value::as_array).cloned();
+    let (items, env_key) = if let Some(list) = array("deliveries") {
+        (list, "environment")
+    } else if let Some(single) = val
+        .get("delivery")
+        .filter(|d| d.get("environment").is_some() && d.get("target").is_some())
     {
-        out.push((env.trim().to_owned(), tgt.trim().to_owned()));
-        return out;
-    }
-    if let Some(envs) = val.get("environments").and_then(Value::as_array) {
-        for item in envs {
-            if let (Some(env), Some(tgt)) = (
-                item.get("name").and_then(Value::as_str),
-                item.get("target").and_then(Value::as_str),
-            ) {
-                out.push((env.trim().to_owned(), tgt.trim().to_owned()));
-            }
-        }
+        (vec![single.clone()], "environment")
+    } else {
+        (array("environments").unwrap_or_default(), "name")
+    };
+    let mut out: Vec<Delivery> = Vec::new();
+    for item in &items {
+        let (Some(environment), Some(target)) = (
+            item.get(env_key).and_then(Value::as_str),
+            item.get("target").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let (environment, target) = (environment.trim().to_owned(), target.trim().to_owned());
+        let step = out
+            .iter()
+            .any(|d| d.environment == environment)
+            .then(|| step_name(&target, &environment, &out));
+        out.push(Delivery {
+            environment,
+            target,
+            artifact: opt_str(item, "artifact"),
+            step,
+        });
     }
     out
+}
+
+/// A step is named after its target, whose name may hold what a [`Name`] may not.
+fn step_name(target: &str, environment: &str, before: &[Delivery]) -> String {
+    let base = target
+        .split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base = if base.is_empty() {
+        "step".to_owned()
+    } else {
+        base
+    };
+    let taken = |name: &str| {
+        before
+            .iter()
+            .any(|d| d.environment == environment && d.step.as_deref() == Some(name))
+    };
+    let mut name = base.clone();
+    let mut n = 2;
+    while taken(&name) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    name
+}
+
+/// What a delivery delivers, `None` being the first fetch. An error names the problem:
+/// only the deliveries after the first of an environment may bring their own image.
+pub(crate) fn delivery_artifact(
+    val: &Value,
+    delivery: &Delivery,
+) -> Result<Option<StepArtifact>, String> {
+    let Some(image) = delivery.artifact.as_deref() else {
+        return Ok(None);
+    };
+    let fetches = val
+        .get("fetches")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let named = |f: &Value| opt_str(f, "image").as_deref() == Some(image);
+    if fetches.first().is_some_and(named) {
+        return Ok(None);
+    }
+    if delivery.step.is_none() {
+        return Err(format!(
+            "the first target of {} delivers the first fetch, not {image}",
+            delivery.environment
+        ));
+    }
+    let fetch = fetches
+        .iter()
+        .find(|f| named(f) && opt_str(f, "source").is_none_or(|s| s == "oci"))
+        .ok_or_else(|| format!("{image} is not one of the OCI registry fetches"))?;
+    if !is_valid_image(image) {
+        return Err(format!(
+            "{image} must be a repository like registry/owner/name, without tag or digest"
+        ));
+    }
+    let cosign = fetch.get("cosign");
+    Ok(Some(StepArtifact {
+        image: image.to_owned(),
+        tag: Some(fetch_tag(fetch)?.unwrap_or_else(|| "{{version}}".to_owned())),
+        cosign: cosign
+            .and_then(|c| opt_str(c, "identity"))
+            .map(|identity| CosignIdentity {
+                identity,
+                issuer: cosign
+                    .and_then(|c| opt_str(c, "issuer"))
+                    .unwrap_or_else(|| DEFAULT_COSIGN_ISSUER.to_owned()),
+            }),
+    }))
+}
+
+/// The image tag of a fetch (see `Artifact::tag`), if it sets one.
+pub(crate) fn fetch_tag(fetch: &Value) -> Result<Option<String>, String> {
+    match fetch.get("tag") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(tag)) if tag.trim().is_empty() => Ok(None),
+        Some(Value::String(tag)) if is_valid_tag_template(tag.trim()) => {
+            Ok(Some(tag.trim().to_owned()))
+        }
+        Some(_) => Err(
+            "image tag must be {{version}} or {{version_number}}, optionally with letters, \
+             digits, '.', '_' or '-' around it"
+                .to_owned(),
+        ),
+    }
+}
+
+/// The claims an OIDC trigger requires besides `sub`, each with its exact value.
+pub(crate) fn trigger_claims(trigger: &Value) -> Result<BTreeMap<String, String>, String> {
+    let claims = match trigger.get("claims") {
+        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        Some(Value::Object(claims)) => claims,
+        Some(_) => return Err("claims must be an object".to_owned()),
+    };
+    claims
+        .iter()
+        .map(|(claim, value)| {
+            let Some(value) = value.as_str() else {
+                return Err(format!("claim {claim}: must be text"));
+            };
+            if claim == "sub" {
+                return Err("claim sub: is the OIDC subject; remove it".to_owned());
+            }
+            match claim_error(claim, value) {
+                Some(problem) => Err(format!("claim {claim}: {problem}")),
+                None => Ok((claim.clone(), value.to_owned())),
+            }
+        })
+        .collect()
+}
+
+/// The repository an OIDC trigger of a project comes from, to report its deploys to.
+fn oidc_github_repo(val: &Value) -> Option<String> {
+    extract_triggers(val)
+        .iter()
+        .find(|t| t.get("kind").and_then(Value::as_str) == Some("github_oidc"))
+        .and_then(|t| opt_str(t, "github_repo"))
 }
 
 fn escape_regex_literal(s: &str) -> String {
@@ -1268,6 +1468,96 @@ projects:
                 ..
             }) => assert_eq!(token.resolve(), Ok("cf-token")),
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Backend with Helm and then frontend, each with its image, as doomus deploys.
+    fn joint(edit: impl FnOnce(&mut Value)) -> Option<Project> {
+        let cfg = Config::from_yaml(BASE).expect("config");
+        let mut config = json!({
+            "triggers": [{
+                "kind": "github_oidc", "issuer": "github", "github_repo": "acme/web-api",
+                "sub": "repo:acme/web-api:ref:refs/heads/main",
+                "claims": { "repository_id": "42" }
+            }],
+            "fetches": [
+                { "source": "oci", "image": "ghcr.io/acme/web-api", "tag": "{{version_number}}",
+                  "cosign": { "identity": "https://github.com/acme/web-api/.github/workflows/build.yml@refs/heads/main" } },
+                { "source": "oci", "image": "ghcr.io/acme/web-api-site", "cosign": { "identity": "" } }
+            ],
+            "deliveries": [
+                { "environment": "production", "target": "api" },
+                { "environment": "staging", "target": "other" },
+                { "environment": "production", "target": "my_site", "artifact": "ghcr.io/acme/web-api-site" },
+                { "environment": "production", "target": "my-site" }
+            ]
+        });
+        edit(&mut config);
+        let targets = ["api", "other", "my_site", "my-site"]
+            .map(|n| (n.to_owned(), script_target()))
+            .into();
+        convert_managed_project(&project(config), &cfg, &targets, "aud").map(|(_, p)| p)
+    }
+
+    #[test]
+    fn deliveries_to_one_environment_run_in_order() {
+        let p = joint(|_| ()).expect("converts");
+        assert_eq!(p.artifact.tag.as_deref(), Some("{{version_number}}"));
+        assert!(p.environments["staging"].then.is_empty());
+        let env = &p.environments["production"];
+        let names: Vec<_> = env.then.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["my-site", "my-site-2"]);
+        let site = env.then[0].artifact.as_ref().expect("own artifact");
+        assert_eq!(site.image, "ghcr.io/acme/web-api-site");
+        assert_eq!(site.tag.as_deref(), Some("{{version}}"));
+        assert!(site.cosign.is_none(), "signed as the project's artifact");
+        assert!(env.then[1].artifact.is_none());
+        assert_eq!(
+            env.allow[0].claims,
+            BTreeMap::from([
+                ("repository_id".to_owned(), "42".to_owned()),
+                (
+                    "sub".to_owned(),
+                    "repo:acme/web-api:ref:refs/heads/main".to_owned()
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_step_that_cannot_run_leaves_its_environment_out() {
+        for broken in [
+            json!({ "environment": "production", "target": "gone" }),
+            json!({ "environment": "production", "target": "my-site", "artifact": "ghcr.io/acme/unlisted" }),
+        ] {
+            let p = joint(|c| c["deliveries"][3] = broken).expect("converts");
+            assert!(!p.environments.contains_key("production"));
+            assert!(p.environments.contains_key("staging"));
+        }
+        // The first target delivers what the project is: its first fetch.
+        let p = joint(|c| c["deliveries"][0]["artifact"] = json!("ghcr.io/acme/web-api-site"))
+            .expect("converts");
+        assert!(!p.environments.contains_key("production"));
+    }
+
+    #[test]
+    fn an_oidc_trigger_with_unusable_claims_authorizes_nobody() {
+        for claims in [
+            json!({ "repository_id": 42 }),
+            json!({ "repository_id": "" }),
+            json!({ "aud": "other" }),
+            json!({ "sub": "repo:acme/other:ref:refs/heads/main" }),
+            json!("repository_id"),
+        ] {
+            let p = joint(|c| c["triggers"][0]["claims"] = claims.clone()).expect("converts");
+            assert!(p.environments["production"].allow.is_empty(), "{claims}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_or_malformed_tag_drops_the_project() {
+        for tag in [json!("latest"), json!("{{version}}/x"), json!(1)] {
+            assert!(joint(|c| c["fetches"][0]["tag"] = tag).is_none());
         }
     }
 }

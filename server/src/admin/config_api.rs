@@ -642,6 +642,24 @@ fn check_cloudflare_pages(config: &serde_json::Value) -> Result<(), &'static str
     Ok(())
 }
 
+/// Checks a `helm` target's config as the YAML validation would.
+fn check_helm(config: &serde_json::Value) -> Result<(), String> {
+    let mut config = config.clone();
+    if let Some(fields) = config.as_object_mut() {
+        fields.insert("type".to_owned(), json!("helm"));
+    }
+    let target: deploymatic_config::Target =
+        serde_json::from_value(config).map_err(|e| format!("Helm target: {e}."))?;
+    match deploymatic_config::target_errors(&target).first() {
+        Some(e) => Err(format!(
+            "{}: {}.",
+            e.path.trim_start_matches("target."),
+            e.message
+        )),
+        None => Ok(()),
+    }
+}
+
 async fn targets_upsert<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
@@ -712,6 +730,11 @@ async fn targets_upsert<B: Backends>(
         && let Err(message) = check_cloudflare_pages(&body.config)
     {
         return json_error(StatusCode::BAD_REQUEST, message);
+    }
+    if kind == "helm"
+        && let Err(message) = check_helm(&body.config)
+    {
+        return json_error(StatusCode::BAD_REQUEST, &message);
     }
     if let Err(resp) = require_secrets(&app, secret_ref.into_iter().map(str::to_owned)).await {
         return resp;
@@ -3029,6 +3052,7 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             }
             check_fetch_headers(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
             check_release_assets(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
+            crate::runtime_overlay::fetch_tag(f).map_err(|e| format!("Fetch {}: {e}", i + 1))?;
         }
     }
     if let Some(transforms) = config
@@ -3054,6 +3078,8 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             {
                 return Err(format!("Trigger {}: OIDC subject: {problem}.", i + 1));
             }
+            crate::runtime_overlay::trigger_claims(t)
+                .map_err(|e| format!("Trigger {}: {e}.", i + 1))?;
             if let Some(role) = non_empty_str(t.get("min_role"))
                 && deploymatic_config::AdminRole::parse(&role).is_none()
             {
@@ -3072,6 +3098,17 @@ fn validate_project_config(config: &serde_json::Value) -> Result<(), String> {
             if let Some(env) = non_empty_str(d.get("environment")) {
                 env_ok(&env, "Delivery environment")?;
             }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for d in crate::runtime_overlay::extract_deliveries(config) {
+        crate::runtime_overlay::delivery_artifact(config, &d)
+            .map_err(|e| format!("Target {}: {e}.", d.target))?;
+        if !seen.insert((d.environment.clone(), d.target.clone())) {
+            return Err(format!(
+                "Target {} is listed twice in {}.",
+                d.target, d.environment
+            ));
         }
     }
     Ok(())
@@ -3761,7 +3798,7 @@ async fn secrets_delete<B: Backends>(
 fn delivery_targets(config: &serde_json::Value) -> BTreeSet<String> {
     crate::runtime_overlay::extract_deliveries(config)
         .into_iter()
-        .map(|(_, target)| target)
+        .map(|d| d.target)
         .filter(|t| !t.is_empty())
         .collect()
 }
