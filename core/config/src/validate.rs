@@ -524,6 +524,24 @@ pub fn sub_pattern_error(sub: &str) -> Option<&'static str> {
     None
 }
 
+/// What is wrong with requiring `claim` to be exactly `value` in an [`AllowRule`], if anything.
+pub fn claim_error(claim: &str, value: &str) -> Option<&'static str> {
+    if RESERVED_CLAIMS.contains(&claim) {
+        return Some("is checked by the issuer/audience fields or token validation; remove it");
+    }
+    if !is_clean(claim) || !is_clean(value) {
+        return Some("name and value must not be empty");
+    }
+    None
+}
+
+/// Checks a target that is not part of a configuration file, as the file's would be.
+pub fn target_errors(target: &Target) -> Vec<ValidationError> {
+    let mut errors = Errors(Vec::new());
+    check_target(&mut errors, "target", target);
+    errors.0
+}
+
 pub fn is_valid_host(value: &str) -> bool {
     HOST_RE.is_match(value)
 }
@@ -623,8 +641,13 @@ fn check_artifact(errors: &mut Errors, path: &str, artifact: &Artifact) {
     check_cosign(errors, path, &artifact.cosign);
 }
 
+/// Whether `value` is an OCI repository without tag or digest.
+pub fn is_valid_image(value: &str) -> bool {
+    IMAGE_RE.is_match(value)
+}
+
 fn check_image(errors: &mut Errors, path: &str, image: &str, tag: Option<&str>) {
-    if !IMAGE_RE.is_match(image) {
+    if !is_valid_image(image) {
         errors.push(
             format!("{path}.image"),
             "must be an OCI repository like registry/owner/name, without tag or digest",
@@ -640,7 +663,7 @@ fn check_image(errors: &mut Errors, path: &str, image: &str, tag: Option<&str>) 
 }
 
 /// One version placeholder, so a deploy never takes a fixed tag, and tag characters.
-fn is_valid_tag_template(value: &str) -> bool {
+pub fn is_valid_tag_template(value: &str) -> bool {
     ["{{version}}", "{{version_number}}"]
         .iter()
         .filter_map(|placeholder| value.split_once(placeholder))
@@ -677,22 +700,13 @@ fn check_allow_rule(errors: &mut Errors, path: &str, rule: &AllowRule, config: &
         errors.push(format!("{path}.claims"), "must include \"sub\"");
     }
     for (claim, value) in &rule.claims {
-        if RESERVED_CLAIMS.contains(&claim.as_str()) {
-            errors.push(
-                format!("{path}.claims.{claim}"),
-                "is checked by the issuer/audience fields or token validation; remove it",
-            );
+        if let Some(problem) = claim_error(claim, value) {
+            errors.push(format!("{path}.claims.{claim}"), problem);
         }
         if claim == "sub"
             && let Some(problem) = sub_pattern_error(value)
         {
             errors.push(format!("{path}.claims.sub"), problem);
-        }
-        if !is_clean(claim) || !is_clean(value) {
-            errors.push(
-                format!("{path}.claims.{claim}"),
-                "name and value must not be empty",
-            );
         }
     }
 }

@@ -108,6 +108,9 @@
   const dispatchRoleLabel = (role) => (DISPATCH_ROLES[role] || DISPATCH_ROLES.admin).label;
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
+  // OIDC only: claims required besides the subject, each optional.
+  let newTrigWorkflow = "";
+  let newTrigRepoId = "";
   let newTrigRepo = "";
   let newTrigGitlabProject = "";
   let newTrigBranch = "main";
@@ -162,6 +165,8 @@
       newFetchHeaders = newFetchHeaders.map((h, i) => (i === idx ? { ...h, [key]: val } : h));
     }
   };
+  // OCI only: image tag of a version, empty for the version itself.
+  let newFetchTag = "";
   let newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
   let newFetchCosignId = "";
   let newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -184,6 +189,8 @@
   let deliveries = [];
   let newDelivEnv = "production";
   let newDelivTarget = "";
+  // Image of the fetch it delivers, empty for the first one.
+  let newDelivArtifact = "";
 
 
 
@@ -322,6 +329,7 @@
     editDelivIdx = idx;
     newDelivEnv = d.environment;
     newDelivTarget = d.target;
+    newDelivArtifact = d.artifact || "";
     newTargetMode = true;
     tEditing = true;
     tForm = formFromTarget(d.draft ? { ...d.draft } : saved);
@@ -349,6 +357,7 @@
   const openTargetCard = (kind) => {
     editDelivIdx = -1;
     newDelivEnv = primaryEnv();
+    newDelivArtifact = "";
     if (kind) {
       enterNewTarget(kind);
     } else {
@@ -444,6 +453,7 @@
     if (match && match.default_branch) {
       newTrigBranch = match.default_branch;
     }
+    newTrigRepoId = match && match.id ? String(match.id) : "";
     if (newTrigKind === "github_oidc") {
       syncGithubOidcSub();
     }
@@ -832,6 +842,8 @@
     newTrigGitlabProject = "";
     newTrigBranch = "main";
     newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${primaryEnv()}`;
+    newTrigWorkflow = "";
+    newTrigRepoId = "";
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
     if (ghConnected && ghRepos.length > 0) {
@@ -846,6 +858,7 @@
     fetchAssetText.clear();
     newFetchAssets = [fetchAssetSeq++];
     newFetchRef = "";
+    newFetchTag = "";
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
     newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
@@ -859,6 +872,7 @@
 
     newDelivEnv = primaryEnv();
     newDelivTarget = "";
+    newDelivArtifact = "";
     newTargetMode = false;
     tEditing = false;
     editDelivIdx = -1;
@@ -1273,6 +1287,7 @@
   };
 
   // --- Stage 01: Triggers ----------------------------------------------------
+  const WORKFLOW_RE = /^[^\s/@]+\/[^\s/@]+\/\.github\/workflows\/[^\s/@]+\.ya?ml@[^\s@]+$/;
   const addTrigger = () => {
     const usesRefPattern = newTrigKind !== "manual" && newTrigKind !== "custom_webhook" &&
       !newTrigKind.endsWith("_oidc") && newTrigKind !== "oidc" && !newTrigKind.endsWith("_branch");
@@ -1295,6 +1310,15 @@
           : newTrigKind === "gitlab_oidc"
             ? "gitlab"
             : newTrigIssuer.trim() || "oidc";
+      const claims = {};
+      if (newTrigKind === "github_oidc") {
+        if (newTrigWorkflow.trim()) claims.job_workflow_ref = newTrigWorkflow.trim();
+        if (newTrigRepoId.trim()) claims.repository_id = newTrigRepoId.trim();
+        if (claims.job_workflow_ref && !WORKFLOW_RE.test(claims.job_workflow_ref)) {
+          notify("err", "Workflow: write it as owner/repo/.github/workflows/file.yml@refs/heads/main.");
+          return false;
+        }
+      }
       triggers = [
         ...triggers,
         {
@@ -1302,6 +1326,7 @@
           provider: newTrigProvider,
           issuer,
           sub: newTrigSub.trim(),
+          ...(Object.keys(claims).length > 0 ? { claims } : {}),
           github_repo: newTrigKind === "github_oidc" ? newTrigRepo.trim() : undefined,
         },
       ];
@@ -1401,7 +1426,8 @@
 
   const triggerDetail = (t) => {
     if (t.kind === "oidc" || t.kind === "github_oidc" || t.kind === "gitlab_oidc") {
-      return t.sub || "—";
+      const extra = Object.entries(t.claims || {}).map(([k, v]) => `${k} ${v}`);
+      return [t.sub || "—", ...extra].join(" · ");
     }
     if (t.kind === "github_branch") {
       const who = Array.isArray(t.creators) && t.creators.length > 0 ? t.creators.join(", ") : "any author";
@@ -1425,6 +1451,9 @@
   };
 
   // --- Stage 02: Fetches -----------------------------------------------------
+  const VERSION = "{{version}}";
+  const VERSION_NUMBER = "{{version_number}}";
+  const TAG_RE = /^(?![.-])[A-Za-z0-9._-]*\{\{version(?:_number)?\}\}[A-Za-z0-9._-]*$/;
   const addFetch = () => {
     if (patternState.fetch.status === "err") {
       notify("err", `Fix the version pattern first: ${patternState.fetch.message}`);
@@ -1464,11 +1493,21 @@
       notify("err", badHeader.name ? `Header ${badHeader.name} needs a value.` : "Every header needs a name.");
       return false;
     }
+    const tag = newFetchSource === "oci" ? newFetchTag.trim() : "";
+    if (tag && !TAG_RE.test(tag)) {
+      notify("err", `Image tag must contain ${VERSION} or ${VERSION_NUMBER}, with letters, digits, '.', '_' or '-' around it.`);
+      return false;
+    }
+    if (fetches.some((f) => f.source === newFetchSource && f.image === newFetchRef.trim())) {
+      notify("err", `${newFetchRef.trim()} is already in the list.`);
+      return false;
+    }
     fetches = [
       ...fetches,
       {
         source: newFetchSource,
         image: newFetchRef.trim(),
+        ...(tag ? { tag } : {}),
         ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
         ...(headers.length > 0 ? { headers } : {}),
         ...(assets.length > 0 ? { assets } : {}),
@@ -1501,6 +1540,7 @@
 
   const fetchDetail = (f) => {
     const ref = f.image || f.url || "—";
+    const tag = f.tag ? `:${f.tag}` : "";
     const pat = f.version_pattern ? ` · ${f.version_pattern}` : "";
     const wait = f.asset_wait_secs ? ` · waits ${Math.round(f.asset_wait_secs / 60)} min for the asset` : "";
     const token = f.auth_secret ? ` · token ${f.auth_secret}` : "";
@@ -1508,7 +1548,7 @@
     const hdrs = (f.headers || []).length > 0
       ? ` · headers ${f.headers.map((h) => (h.secret ? `${h.name} (secret ${h.secret})` : h.name)).join(", ")}`
       : "";
-    return `${ref}${files}${pat}${wait}${token}${hdrs}`;
+    return `${ref}${tag}${files}${pat}${wait}${token}${hdrs}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
@@ -1589,6 +1629,35 @@
   };
 
   // --- Stage 04: Deliveries --------------------------------------------------
+  // The targets of one environment run in the order they are listed. The first delivers the
+  // first fetch; each of the others, that one or another image from the OCI registry.
+  const deliveryBefore = (idx) => deliveries.slice(0, idx).filter((d) => d.environment === deliveries[idx].environment).pop();
+
+  const otherImages = () =>
+    fetches.slice(1).filter((f) => (f.source || "oci") === "oci" && f.image !== fetches[0].image).map((f) => f.image);
+
+  const newDeliveryFollows = () => {
+    const env = newDelivEnv.trim();
+    const end = editDelivIdx >= 0 ? editDelivIdx : deliveries.length;
+    return deliveries.slice(0, end).some((d) => d.environment === env);
+  };
+
+  const deliveryDetail = (d, idx) => {
+    const before = deliveryBefore(idx);
+    return [
+      targetKindLabel(d),
+      ...(d.artifact ? [d.artifact] : []),
+      ...(before ? [`runs after ${before.target}`] : []),
+    ].join(" · ");
+  };
+
+  const moveDeliveryUp = (idx) => {
+    if (idx <= 0) return;
+    const copy = [...deliveries];
+    [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+    deliveries = copy;
+  };
+
   const addDelivery = async () => {
     if (!newDelivEnv.trim()) {
       notify("err", "Environment is required.");
@@ -1607,6 +1676,7 @@
       const targetObj = targets.find((t) => t.name === newDelivTarget);
       entry = { environment: newDelivEnv.trim(), target: newDelivTarget, target_kind: targetObj?.kind || "" };
     }
+    if (newDelivArtifact && newDeliveryFollows()) entry.artifact = newDelivArtifact;
     deliveries = editDelivIdx >= 0
       ? deliveries.map((d, i) => (i === editDelivIdx ? entry : d))
       : [...deliveries, entry];
@@ -2418,19 +2488,22 @@
             <div class="stage-item" :each="(d, idx) in deliveries">
               <div class="stage-item-meta">
                 <div class="stage-item-title">{{ d.environment }} → {{ d.target }}</div>
-                <div class="stage-item-sub">{{ targetKindLabel(d) }}</div>
+                <div class="stage-item-sub">{{ deliveryDetail(d, idx) }}</div>
                 <p class="shared-target-note" :if="otherUsers(d.target, editingExisting ? deployName : '').length > 0">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
                   Also used by {{ otherUsers(d.target, editingExisting ? deployName : "").join(", ") }}: changes to it affect that deploy too.
                 </p>
               </div>
               <div class="row-actions">
+                <button type="button" class="btn secondary sm" :if="idx > 0" @click="moveDeliveryUp(idx)">Move up</button>
                 <button type="button" class="btn secondary sm" :if="isOwner && canEditDelivery(d)" @click="editDelivery(idx)">Edit</button>
                 <button type="button" class="btn danger sm" @click="removeDelivery(idx)">Remove</button>
               </div>
             </div>
           </div>
           <p class="muted" :if="deliveries.length === 0">No targets yet. Add one, with the environment it deploys.</p>
+
+          <p class="muted" :if="deliveries.some((d, i) => deliveryBefore(i))">Targets of the same environment run one after another, in this order. If one fails, those after it don't run.</p>
 
           <p class="stage-add-label" id="tgt-add-label">Add a target</p>
           <div class="provider-cards stage-add-cards" role="group" aria-labelledby="tgt-add-label">
@@ -2602,6 +2675,17 @@
             <div>
               <label for="tr-gh-sub">Allowed OIDC subject (sub)</label>
               <input id="tr-gh-sub" type="text" :value="newTrigSub" @input="newTrigSub = $event.target.value" />
+              <p class="field-hint">A job with an <code>environment:</code> gets <code>repo:owner/app:environment:name</code>; one without it, <code>repo:owner/app:ref:refs/heads/main</code>.</p>
+            </div>
+            <div>
+              <label for="tr-gh-wf">Only this workflow (optional)</label>
+              <input id="tr-gh-wf" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="owner/app/.github/workflows/deploy.yml@refs/heads/main" :value="newTrigWorkflow" @input="newTrigWorkflow = $event.target.value" />
+              <p class="field-hint">Any other workflow of the repository is refused.</p>
+            </div>
+            <div>
+              <label for="tr-gh-rid">Repository ID (optional)</label>
+              <input id="tr-gh-rid" type="text" class="mono" inputmode="numeric" autocomplete="off" pattern="[0-9]*" placeholder="123456789" :value="newTrigRepoId" @input="newTrigRepoId = $event.target.value" />
+              <p class="field-hint">Refuses another repository that takes this one's name later. Filled in when the repository comes from a connected GitHub App.</p>
             </div>
           </div>
 
@@ -2972,8 +3056,14 @@
 
         <div class="form-row" :if="newFetchSource === 'oci'">
           <div>
+            <label for="ft-tag">Image tag (optional)</label>
+            <input id="ft-tag" type="text" class="mono" autocomplete="off" spellcheck="false" :placeholder="VERSION" :value="newFetchTag" @input="newFetchTag = $event.target.value" />
+            <p class="field-hint">Of version v1.2.3, <code>{{ VERSION_NUMBER }}</code> is 1.2.3. Empty: the version as it is.</p>
+          </div>
+          <div>
             <label for="ft-cid">Cosign signer identity</label>
             <input id="ft-cid" type="text" placeholder="https://github.com/org/app/.github/workflows/build.yml@refs/heads/main" :value="newFetchCosignId" @input="newFetchCosignId = $event.target.value" />
+            <p class="field-hint" :if="fetches.length > 0">Empty: the same as the first fetch.</p>
           </div>
           <div>
             <label for="ft-ciss">Cosign OIDC issuer</label>
@@ -3158,6 +3248,17 @@
                   </li>
                 </ul>
               </div>
+        </div>
+        <div class="form-row" :if="newDeliveryFollows() && otherImages().length > 0">
+          <div>
+            <label for="dl-art">Delivers</label>
+            <select id="dl-art" class="cselect" :value="newDelivArtifact" @change="newDelivArtifact = $event.target.value">
+              <button type="button"><selectedcontent></selectedcontent></button>
+              <option value="">{{ fetches[0].image }}</option>
+              <option :each="image in otherImages()" :value="image">{{ image }}</option>
+            </select>
+            <p class="field-hint">Runs once the previous target of this environment has finished. Transforms apply only to the first fetch.</p>
+          </div>
         </div>
         <div class="adhoc-target" :if="newTargetMode">
           <TargetFields :form="tForm" :targets="knownTargets()" :ssh-keys="sshKeys" :secrets="secrets" :editing="tEditing" />

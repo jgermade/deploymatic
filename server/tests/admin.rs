@@ -4855,3 +4855,129 @@ async fn owner_chooses_the_session_duration() {
     let res = sign_in_with_code(&h, "second@example.com").await;
     assert!(set_cookie(&res).contains("Max-Age=3600"));
 }
+
+/// A backend and then its frontend, each with its own image, set up from the panel only.
+#[tokio::test]
+async fn ui_deploy_delivers_to_one_environment_in_order() {
+    let h = start_admin(0).await;
+    let (cookie, csrf) = login_with_otp(&h, "ops@example.com").await;
+    let post = |path: &str, body: Value| {
+        let req = h
+            .http
+            .post(format!("{}{path}", h.base))
+            .header(reqwest::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .json(&body);
+        async move {
+            let res = req.send().await.expect("request");
+            let status = res.status();
+            (status, res.json::<Value>().await.expect("json"))
+        }
+    };
+
+    let helm = |field: &str, value: Value| {
+        let mut config = json!({
+            "release": "shop", "namespace": "shop", "chart": "oci://ghcr.io/acme/charts/shop",
+            "chart_version": "{{version_number}}", "reuse_values": true,
+            "set_image": null, "set_digest": "backend.image.digest", "timeout_secs": 600
+        });
+        config[field] = value;
+        json!({ "name": "shop-api", "kind": "helm", "config": config })
+    };
+    for (field, value) in [
+        ("chart_version", json!("1.x")),
+        ("chart", json!("../chart")),
+        ("set_digest", json!(null)),
+        ("timeout_secs", json!(0)),
+        ("post_renderer", json!("/bin/sh")),
+    ] {
+        let (status, body) = post("/api/admin/targets", helm(field, value)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+    }
+    let (status, body) = post("/api/admin/targets", helm("release", json!("shop"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = post("/api/admin/ssh-keys/generate", json!({ "name": "web-key" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post(
+        "/api/admin/targets",
+        json!({
+            "name": "shop_web", "kind": "ssh", "ssh_key_name": "web-key",
+            "config": { "host": "10.0.0.50", "user": "deploy", "port": 22, "command": ["web"] }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let config = json!({
+        "default_environment": "production",
+        "triggers": [
+            { "kind": "manual" },
+            {
+                "kind": "github_oidc", "issuer": "github", "github_repo": "acme/shop",
+                "sub": "repo:acme/shop:ref:refs/heads/main",
+                "claims": {
+                    "repository_id": "42",
+                    "job_workflow_ref": "acme/shop/.github/workflows/deploy.yml@refs/heads/main"
+                }
+            }
+        ],
+        "fetches": [
+            {
+                "source": "oci", "image": "ghcr.io/acme/shop", "tag": "{{version_number}}",
+                "cosign": { "identity": "https://github.com/acme/shop/.github/workflows/release.yml@refs/heads/main" }
+            },
+            { "source": "oci", "image": "ghcr.io/acme/shop-web", "tag": "{{version_number}}" }
+        ],
+        "transforms": [{ "type": "subdir", "path": "dist" }],
+        "deliveries": [
+            { "environment": "production", "target": "shop-api" },
+            { "environment": "production", "target": "shop_web", "artifact": "ghcr.io/acme/shop-web" }
+        ]
+    });
+    let save = |pointer: &str, value: Value| {
+        let mut config = config.clone();
+        *config.pointer_mut(pointer).expect("pointer") = value;
+        post(
+            "/api/admin/projects",
+            json!({ "name": "shop", "config": config }),
+        )
+    };
+    for (pointer, value) in [
+        ("/fetches/0/tag", json!("latest")),
+        ("/deliveries/1/artifact", json!("ghcr.io/acme/other")),
+        ("/deliveries/1/target", json!("shop-api")),
+        ("/triggers/1/claims", json!({ "aud": "x" })),
+        ("/triggers/1/claims/repository_id", json!(42)),
+    ] {
+        let (status, body) = save(pointer, value).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{pointer}: {body}");
+    }
+    let (status, body) = save("/default_environment", json!("production")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post(
+        "/api/admin/deploys/dispatch",
+        json!({ "project": "shop", "environment": "production", "version": "v1.2.3" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["deploy_id"].as_i64().expect("id");
+    for _ in 0..100 {
+        let deploy = h.app.store.get(id).expect("get").expect("deploy");
+        if deploy.status.is_final() {
+            assert_eq!(deploy.error, None);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let jobs = h.app.runner.jobs.lock().expect("lock").clone();
+    let images: Vec<_> = jobs.iter().map(|j| j.image.as_str()).collect();
+    assert_eq!(images, ["ghcr.io/acme/shop", "ghcr.io/acme/shop-web"]);
+    assert_eq!(jobs[0].digest, digest_for("1.2.3"));
+    assert_eq!(jobs[0].transforms.len(), 1);
+    assert_eq!(jobs[0].ssh_identity_file, None);
+    assert!(jobs[1].transforms.is_empty(), "those of the first artifact");
+    assert!(jobs[1].ssh_identity_file.is_some());
+    let steps = h.app.store.steps(id).expect("steps");
+    assert_eq!(steps[0].name, "shop-web");
+}

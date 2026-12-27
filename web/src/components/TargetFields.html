@@ -1,5 +1,7 @@
 <script :setup="{ form, targets, sshKeys, secrets, editing }">
-  const [{ S3_ACLS, autoTargetName, nameInvalid }] = await $importAll(["../lib/targets.js"]);
+  const [{ S3_ACLS, autoTargetName, nameInvalid, rbacValues }] = await $importAll(["../lib/targets.js"]);
+  const VERSION = "{{version}}";
+  const VERSION_NUMBER = "{{version_number}}";
 </script>
 
 <!-- A target type's configure fields plus the optional name. `form` comes from
@@ -133,6 +135,34 @@
       <label for="h-ch">Chart (path or oci://...)</label>
       <input id="h-ch" type="text" required placeholder="oci://ghcr.io/org/charts/app" :value="form.helmChart" @input="form.helmChart = $event.target.value" />
     </div>
+    <div>
+      <label for="h-cv">Chart version (optional)</label>
+      <input id="h-cv" type="text" class="mono" autocomplete="off" spellcheck="false" :placeholder="VERSION_NUMBER" :value="form.helmChartVersion" @input="form.helmChartVersion = $event.target.value" />
+      <p class="field-hint"><code>{{ VERSION_NUMBER }}</code> is the deploy's version without its “v”, <code>{{ VERSION }}</code> as it is. Empty: the newest chart.</p>
+    </div>
+    <div>
+      <label for="h-reuse">Values of the release</label>
+      <select id="h-reuse" class="cselect" :value="form.helmReuse ? 'keep' : 'chart'" @change="form.helmReuse = $event.target.value === 'keep'">
+        <button type="button"><selectedcontent></selectedcontent></button>
+        <option value="chart">Chart defaults</option>
+        <option value="keep">Keep the installed ones</option>
+      </select>
+      <p class="field-hint">Keeping them needs the release to be installed already. With the chart's defaults, what you set when installing it is lost.</p>
+    </div>
+    <div>
+      <label for="h-sd">Value for the digest</label>
+      <input id="h-sd" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="image.digest" :required="!form.helmSetImage.trim()" :value="form.helmSetDigest" @input="form.helmSetDigest = $event.target.value" />
+      <p class="field-hint">The chart's value set to <code>sha256:…</code>.</p>
+    </div>
+    <div>
+      <label for="h-si">Value for the image (optional)</label>
+      <input id="h-si" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="image.repository" :value="form.helmSetImage" @input="form.helmSetImage = $event.target.value" />
+      <p class="field-hint">Set to <code>image@sha256:…</code>. Empty it if the chart takes the digest alone.</p>
+    </div>
+    <div>
+      <label for="h-to">Timeout in seconds (optional)</label>
+      <input id="h-to" type="number" min="1" max="3600" placeholder="300" :value="form.helmTimeout" @input="form.helmTimeout = $event.target.value" />
+    </div>
   </div>
 
   <div :elseif="form.kind === 'webhook'">
@@ -151,6 +181,18 @@
     <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
     <input id="sc-cmd" type="text" required :value="form.scriptCommand" @input="form.scriptCommand = $event.target.value" />
   </div>
+  <details class="oidc-snippet" :if="form.kind === 'helm' || form.kind === 'kubernetes'">
+    <summary>Permissions in the cluster</summary>
+    <p class="muted oidc-snippet-help">
+      If DeployMatic runs in this cluster from its Helm chart, it needs rights in the namespace,
+      once. They can't be granted from here, so nobody who gets into the panel can widen them.
+      Add this to the values of DeployMatic's own release, with the namespaces already listed
+      there, and run <code>helm upgrade</code>.
+      <span :if="form.kind === 'helm'">These rules cover everything inside the namespace; list only what your chart creates to narrow them.</span>
+    </p>
+    <pre class="code-block yaml" tabindex="0" aria-label="Values that grant the permissions"><code>{{ rbacValues(form) }}</code></pre>
+  </details>
+
   <div class="form-row target-name-row">
     <div>
       <label for="t-name">Name <span class="muted">(optional)</span></label>

@@ -92,7 +92,7 @@ and `/bin`, not `PATH`.
 ### Several deliveries in one deploy
 
 `then` lists what follows an environment's `target`, in order, each with its own artifact
-if it has one (YAML only: the panel does not offer it):
+if it has one:
 
 ```yaml
 artifact:
@@ -109,6 +109,11 @@ environments:
           image: ghcr.io/owner/app-web # same version; signed by the project's identity
         target: { type: cloudflare_pages, … }
 ```
+
+In the panel, targets of the same environment run in the order they are listed: the first
+delivers the first fetch, and each of the others that one or another image added in the
+Fetches step. Its GitHub Actions trigger can also be limited to one workflow and to the
+repository's ID (the `job_workflow_ref` and `repository_id` claims).
 
 Every artifact is resolved and its signature checked before the first delivery. A delivery
 that fails stops the rest and fails the deploy; what already ran stays deployed. A rollback
