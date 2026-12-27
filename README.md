@@ -279,7 +279,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
   ```
 
   See [`deploy/helm/deploymatic`](deploy/helm/deploymatic/README.md) for values and
-  for granting deploy rights in other namespaces.
+  for granting deploy rights in other namespaces, from the panel if you enable it.
 
 ## Encrypted credentials
 

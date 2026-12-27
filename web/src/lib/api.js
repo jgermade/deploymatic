@@ -344,6 +344,10 @@ export async function confirmWithPasskey() {
 export const updateServer = (version) =>
   passkeyCeremony("/api/admin/update/start", { version }, "/api/admin/update/finish");
 
+/** Owner only: lets this server deploy into `namespace`, confirmed with a passkey. */
+export const grantNamespace = (namespace) =>
+  passkeyCeremony("/api/admin/cluster/grant/start", { namespace }, "/api/admin/cluster/grant/finish");
+
 export async function registerPasskey(name) {
   if (!window.PublicKeyCredential) {
     throw new Error("This browser does not support WebAuthn passkeys.");

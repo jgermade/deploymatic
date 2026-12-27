@@ -8,16 +8,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use deploymatic_policy::AdminAction;
-use passgate::AuthError;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::config_api::record_audit_event;
-use super::gate::{note_passkey_device, read_cookie, rotated, set_ceremony_cookie};
+use super::passkey_confirm::{self, FinishBody};
 use super::{
     AdminState, AuthSession, SessionAuth, check_csrf_header, json_error, load_session_for,
     with_security_headers,
@@ -37,7 +33,10 @@ pub(super) fn router<B: Backends>() -> Router<Arc<App<B>>> {
 /// A check this recent answers for the next ones, so clicking does not flood GitHub.
 const RECENT_CHECK_SECS: u64 = 10;
 
-async fn owner<B: Backends>(app: &App<B>, headers: &HeaderMap) -> Result<AuthSession, Response> {
+pub(super) async fn owner<B: Backends>(
+    app: &App<B>,
+    headers: &HeaderMap,
+) -> Result<AuthSession, Response> {
     match load_session_for(app, headers, AdminAction::ManageSettings).await {
         SessionAuth::Ok(auth) => Ok(auth),
         SessionAuth::Unauthenticated => Err(json_error(StatusCode::UNAUTHORIZED, "unauthorized")),
@@ -63,7 +62,7 @@ async fn update_get<B: Backends>(State(app): State<Arc<App<B>>>, headers: Header
     }
 }
 
-async fn owner_with_csrf<B: Backends>(
+pub(super) async fn owner_with_csrf<B: Backends>(
     app: &App<B>,
     headers: &HeaderMap,
 ) -> Result<AuthSession, Response> {
@@ -178,18 +177,6 @@ async fn idle<B: Backends>(app: &App<B>, self_update: &SelfUpdate) -> Result<(),
 
 const UPDATE_TOKEN: &str = "server-update";
 
-#[derive(Serialize, Deserialize)]
-struct Asked {
-    user_id: i64,
-    version: String,
-}
-
-#[derive(Deserialize)]
-struct UpdateFinishBody {
-    challenge_id: String,
-    credential: PublicKeyCredential,
-}
-
 #[derive(Deserialize)]
 struct UpdateStartBody {
     version: String,
@@ -216,41 +203,19 @@ async fn start<B: Backends>(
     offered(app, version)?;
     idle(app, ready.self_update).await?;
 
-    let session = &ready.auth.session;
-    let gate = &ready.admin.gate;
-    let internal = |e: AuthError| {
-        tracing::error!(error = %e, "cannot start the update confirmation");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-    };
-    // By passkey, always: an email code is not enough to replace the server.
-    if gate
-        .list_passkeys(&session.user)
-        .await
-        .map_err(internal)?
-        .is_empty()
-    {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Updates are confirmed with a passkey. Add one to your account first.",
-        ));
-    }
-    let (options, ceremony) = gate.begin_step_up(&session.user).await.map_err(internal)?;
-    // What the passkey confirms: this version, asked for by this user.
-    let asked = Asked {
-        user_id: session.user.id,
-        version: version.to_string(),
-    };
-    let challenge_id = gate.sign_token(UPDATE_TOKEN, &asked, gate.config().passkey_ceremony_ttl);
-    let mut res = Json(json!({ "challenge_id": challenge_id, "options": options })).into_response();
-    let name = gate.config().cookie_names().step_up;
-    set_ceremony_cookie(&mut res, gate, &name, &ceremony);
-    Ok(with_security_headers(res))
+    passkey_confirm::start(
+        &ready.admin.gate,
+        &ready.auth.session,
+        UPDATE_TOKEN,
+        version.to_string(),
+    )
+    .await
 }
 
 async fn update_finish<B: Backends>(
     State(app): State<Arc<App<B>>>,
     headers: HeaderMap,
-    Json(body): Json<UpdateFinishBody>,
+    Json(body): Json<FinishBody>,
 ) -> Response {
     match finish(&app, &headers, &body).await {
         Ok(resp) | Err(resp) => resp,
@@ -260,45 +225,23 @@ async fn update_finish<B: Backends>(
 async fn finish<B: Backends>(
     app: &App<B>,
     headers: &HeaderMap,
-    body: &UpdateFinishBody,
+    body: &FinishBody,
 ) -> Result<Response, Response> {
     let ready = ready(app, headers).await?;
-    let session = &ready.auth.session;
-    let gate = &ready.admin.gate;
-    let expired = || json_error(StatusCode::BAD_REQUEST, "challenge expired or invalid");
-    let asked: Asked = gate
-        .verify_token(UPDATE_TOKEN, &body.challenge_id)
-        .map_err(|_| expired())?;
-    let version = Version::parse(&asked.version).ok_or_else(expired)?;
-    if asked.user_id != session.user.id {
-        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
-    }
-    let ceremony =
-        read_cookie(headers, &gate.config().cookie_names().step_up).ok_or_else(expired)?;
-    let done = gate
-        .finish_step_up(&session.inner, &session.user, &ceremony, &body.credential)
-        .await
-        .map_err(|e| {
-            tracing::info!(error = %e, email = %session.email, "update confirmation rejected");
-            json_error(StatusCode::FORBIDDEN, "passkey verification failed")
-        })?;
-    note_passkey_device(
+    passkey_confirm::finish(
         app,
+        &ready.admin.gate,
+        &ready.auth.session,
         headers,
-        URL_SAFE_NO_PAD.encode(&body.credential.raw_id),
+        UPDATE_TOKEN,
+        body,
+        async |version: String| {
+            let version = Version::parse(&version)
+                .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Not a release version."))?;
+            update(app, &ready, version).await
+        },
     )
-    .await;
-    // Spent here: the token this confirmation gives must not open anything else.
-    let spent = gate
-        .verify_step_up(&done.session, &session.user, Some(&done.step_up_token))
-        .await;
-    let res = match spent {
-        Ok(()) => update(app, &ready, version).await,
-        Err(_) => Err(json_error(StatusCode::FORBIDDEN, "forbidden")),
-    };
-    // The confirmation changed the session, whatever came of the update.
-    let (Ok(res) | Err(res)) = res;
-    Ok(rotated(res, gate, &done.cookie_token, &done.session))
+    .await
 }
 
 async fn update<B: Backends>(

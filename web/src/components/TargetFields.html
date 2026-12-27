@@ -1,7 +1,73 @@
 <script :setup="{ form, targets, sshKeys, secrets, editing }">
   const [{ S3_ACLS, autoTargetName, nameInvalid, rbacValues }] = await $importAll(["../lib/targets.js"]);
+  const [{ apiGet, apiPost, grantNamespace, notify, confirmAction }] = await $importAll(["../lib/api.js"]);
   const VERSION = "{{version}}";
   const VERSION_NUMBER = "{{version_number}}";
+
+  // Whether DeployMatic can deploy to the namespace typed. Only known where it runs in the
+  // cluster; null while it is not.
+  let cluster = null;
+  let granting = false;
+  let timer = 0;
+  let asked = 0;
+  const namespace = () => (form.kind === "helm" ? form.helmNamespace : form.kind === "kubernetes" ? form.k8sNamespace : "").trim();
+  const checkNamespace = async () => {
+    const ns = namespace();
+    const seq = ++asked;
+    if (!ns) return (cluster = null);
+    try {
+      const res = await apiGet(`/api/admin/cluster/namespaces/${encodeURIComponent(ns)}?kind=${form.kind}`);
+      if (seq === asked) cluster = { ...res, namespace: ns };
+    } catch (e) {
+      if (seq === asked) cluster = { error: e.message, namespace: ns };
+    }
+  };
+  const onNamespace = (field, value) => {
+    form[field] = value;
+    cluster = null;
+    asked += 1;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(checkNamespace, 400);
+  };
+  const allow = async () => {
+    const ns = cluster.namespace;
+    const ok = await confirmAction({
+      title: `Allow deploys to ${ns}?`,
+      body: `DeployMatic will be able to change everything in that namespace, its secrets included. If it doesn't exist, it is created. You confirm it with your passkey.`,
+      confirmLabel: "Allow",
+    });
+    if (!ok) return;
+    granting = true;
+    try {
+      const res = await grantNamespace(ns);
+      notify("ok", res.message);
+    } catch (e) {
+      notify("err", e.name === "NotAllowedError" ? "No passkey was used." : e.message);
+    } finally {
+      granting = false;
+    }
+    await checkNamespace();
+  };
+  const takeBack = async () => {
+    const ns = cluster.namespace;
+    const ok = await confirmAction({
+      title: `Stop allowing deploys to ${ns}?`,
+      body: "What is running there keeps running, but the next deploys to it fail.",
+      confirmLabel: "Stop allowing",
+    });
+    if (!ok) return;
+    granting = true;
+    try {
+      const res = await apiPost("/api/admin/cluster/revoke", { namespace: ns });
+      notify("ok", res.message);
+    } catch (e) {
+      notify("err", e.message);
+    } finally {
+      granting = false;
+    }
+    await checkNamespace();
+  };
+  checkNamespace();
 </script>
 
 <!-- A target type's configure fields plus the optional name. `form` comes from
@@ -110,7 +176,7 @@
   <div :elseif="form.kind === 'kubernetes'" class="form-row">
     <div>
       <label for="k8s-ns">Namespace</label>
-      <input id="k8s-ns" type="text" required :value="form.k8sNamespace" @input="form.k8sNamespace = $event.target.value" />
+      <input id="k8s-ns" type="text" required :value="form.k8sNamespace" @input="onNamespace('k8sNamespace', $event.target.value)" />
     </div>
     <div>
       <label for="k8s-w">Workload</label>
@@ -129,7 +195,7 @@
     </div>
     <div>
       <label for="h-ns">Namespace</label>
-      <input id="h-ns" type="text" required :value="form.helmNamespace" @input="form.helmNamespace = $event.target.value" />
+      <input id="h-ns" type="text" required :value="form.helmNamespace" @input="onNamespace('helmNamespace', $event.target.value)" />
     </div>
     <div>
       <label for="h-ch">Chart (path or oci://...)</label>
@@ -181,13 +247,21 @@
     <label for="sc-cmd">Command argv (comma-separated, absolute path first)</label>
     <input id="sc-cmd" type="text" required :value="form.scriptCommand" @input="form.scriptCommand = $event.target.value" />
   </div>
-  <details class="oidc-snippet" :if="form.kind === 'helm' || form.kind === 'kubernetes'">
+  <div class="ns-access" role="status" :if="cluster && (cluster.in_cluster || cluster.error)">
+    <p :if="cluster.error"><span class="badge muted">Unknown</span> {{ cluster.error }}</p>
+    <p :elseif="cluster.access.allowed"><span class="badge ok">Allowed</span> DeployMatic can deploy to <code>{{ cluster.namespace }}</code>.</p>
+    <p :elseif="cluster.access.protected"><span class="badge err">Protected</span> <code>{{ cluster.namespace }}</code> can't be allowed from the panel.</p>
+    <p :else><span class="badge err">Not allowed</span> DeployMatic can't deploy to <code>{{ cluster.namespace }}</code> yet.</p>
+    <button type="button" class="btn sm" :if="!cluster.error && !cluster.access.allowed && cluster.access.can_grant" :disabled="granting" @click="allow">{{ granting ? "Waiting…" : "Allow" }}</button>
+    <button type="button" class="btn secondary sm" :if="!cluster.error && cluster.access.granted" :disabled="granting" @click="takeBack">Stop allowing</button>
+  </div>
+  <details class="oidc-snippet" :if="(form.kind === 'helm' || form.kind === 'kubernetes') && !(cluster && cluster.in_cluster && (cluster.access.allowed || cluster.access.can_grant))">
     <summary>Permissions in the cluster</summary>
     <p class="muted oidc-snippet-help">
-      If DeployMatic runs in this cluster from its Helm chart, it needs rights in the namespace,
-      once. They can't be granted from here, so nobody who gets into the panel can widen them.
+      If DeployMatic runs in this cluster from its Helm chart, it needs rights in the namespace.
       Add this to the values of DeployMatic's own release, with the namespaces already listed
-      there, and run <code>helm upgrade</code>.
+      there, and run <code>helm upgrade</code>. To allow namespaces from this form instead,
+      set <code>rbac.panelGrants.enabled=true</code> once, in the same way.
       <span :if="form.kind === 'helm'">These rules cover everything inside the namespace; list only what your chart creates to narrow them.</span>
     </p>
     <pre class="code-block yaml" tabindex="0" aria-label="Values that grant the permissions"><code>{{ rbacValues(form) }}</code></pre>

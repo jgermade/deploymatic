@@ -56,6 +56,14 @@ spec:
             - name: DEPLOYMATIC_UPDATE_CHECK
               value: "off"
             {{- end }}
+            {{- if .Values.rbac.panelGrants.enabled }}
+            - name: DEPLOYMATIC_PANEL_GRANTS_ROLE
+              value: {{ include "deploymatic.panelGrantsRole" . | quote }}
+            - name: DEPLOYMATIC_PANEL_GRANTS_ACCOUNT
+              value: {{ printf "%s:%s" .Release.Namespace (include "deploymatic.serviceAccountName" .) | quote }}
+            - name: DEPLOYMATIC_PANEL_GRANTS_PROTECTED
+              value: {{ include "deploymatic.protectedNamespaces" . | quote }}
+            {{- end }}
             {{- if .Values.selfUpdate.enabled }}
             - name: DEPLOYMATIC_SELF_UPDATE_NAMESPACE
               value: {{ .Release.Namespace | quote }}

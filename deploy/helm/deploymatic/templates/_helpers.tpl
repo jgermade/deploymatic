@@ -81,7 +81,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{- define "deploymatic.automountToken" -}}
-{{- if or .Values.serviceAccount.automountToken (gt (len .Values.rbac.namespaces) 0) .Values.selfUpdate.enabled }}true{{ else }}false{{ end }}
+{{- if or .Values.serviceAccount.automountToken (gt (len .Values.rbac.namespaces) 0) .Values.rbac.panelGrants.enabled .Values.selfUpdate.enabled }}true{{ else }}false{{ end }}
 {{- end }}
 
 {{/* Labels of RBAC objects: without the chart version, so an upgrade leaves them as
@@ -89,6 +89,16 @@ they are and the self-updater needs no right to change them. */}}
 {{- define "deploymatic.rbacLabels" -}}
 {{ include "deploymatic.selectorLabels" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/* Cluster-wide names: with the namespace, so two installs do not collide. */}}
+{{- define "deploymatic.panelGrantsRole" -}}
+{{- printf "%s-%s-deployer" .Release.Namespace (include "deploymatic.fullname" .) }}
+{{- end }}
+
+{{/* Namespaces the panel cannot be let into, comma-separated. */}}
+{{- define "deploymatic.protectedNamespaces" -}}
+{{- concat (list "kube-system" "kube-public" "kube-node-lease" .Release.Namespace) .Values.rbac.panelGrants.protectedNamespaces | uniq | join "," }}
 {{- end }}
 
 {{- define "deploymatic.updaterName" -}}

@@ -86,6 +86,33 @@ The namespace DeployMatic runs in is refused unless the entry sets
 would stop the pod running it and leave the release half upgraded. Upgrade DeployMatic
 with `helm upgrade` from CI or by hand, or from its own panel:
 
+### Granting namespaces from the panel
+
+```sh
+helm upgrade deploymatic oci://ghcr.io/jgermade/charts/deploymatic --version <version> \
+  --namespace deploymatic --reset-then-reuse-values --set rbac.panelGrants.enabled=true
+```
+
+From then on, a Helm or Kubernetes target shows whether DeployMatic can deploy to its
+namespace, and owners get an **Allow** button when it can't. It is confirmed with a
+passkey, audited, creates the namespace if there is none, and can be taken back.
+
+- DeployMatic gets the right to bind one role (`rbac.panelGrants.rules`, everything inside
+  the namespace by default) to itself, in one namespace at a time.
+- An admission policy, enforced by the API server, refuses `kube-system`, `kube-public`,
+  `kube-node-lease`, DeployMatic's own namespace and `rbac.panelGrants.protectedNamespaces`.
+  Add those of the cluster's operators, such as cert-manager.
+- **It widens what the panel is worth to an attacker**: from the namespaces in
+  `rbac.namespaces` to every application in the cluster and its Secrets. A granted
+  namespace can also run privileged pods, unless Pod Security forbids them there.
+- With `selfUpdate`, the updater may re-apply that policy on each upgrade, so whoever
+  controls the updater's service account could also change it.
+
+- Taking a grant back removes DeployMatic's own binding only. A chart deployed there may
+  have created others; the panel shows the access it still has.
+
+It needs Kubernetes 1.30 or newer.
+
 ## Updating from the panel
 
 ```sh
@@ -175,8 +202,11 @@ kubectl get secret -n deploymatic deploymatic-secrets-key -o jsonpath='{.data.se
 | `service.type`, `service.port` | `ClusterIP`, `80` | Service. |
 | `ingress.*` | disabled | Ingress; terminate TLS there. |
 | `persistence.*` | enabled, `1Gi` | Volume for `/var/lib/deploymatic`; kept on uninstall. |
-| `serviceAccount.*` | created | Service account; token mounted only with `rbac.namespaces` or `selfUpdate.enabled`. |
+| `serviceAccount.*` | created | Service account; token mounted only with `rbac.namespaces`, `rbac.panelGrants.enabled` or `selfUpdate.enabled`. |
 | `rbac.namespaces` | `[]` | Namespaces DeployMatic may deploy into. |
+| `rbac.panelGrants.enabled` | `false` | Owners grant namespaces in the panel; see [above](#granting-namespaces-from-the-panel). |
+| `rbac.panelGrants.protectedNamespaces` | `[]` | Namespaces that can't be granted, besides the system's and DeployMatic's. |
+| `rbac.panelGrants.rules` | everything | What it can do in a granted namespace. |
 | `rbac.defaultRules` | kubernetes target | Rules for entries without their own `rules`. |
 | `podSecurityContext`, `securityContext` | non-root, read-only root | Pod and container security. |
 | `resources`, `nodeSelector`, `tolerations`, `affinity` | empty | Scheduling. |

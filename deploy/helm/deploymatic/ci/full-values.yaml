@@ -36,6 +36,9 @@ ingress:
     - secretName: deploy-example-com-tls
       hosts: [deploy.example.com]
 rbac:
+  panelGrants:
+    enabled: true
+    protectedNamespaces: [cert-manager]
   namespaces:
     - name: apps
     - name: web
