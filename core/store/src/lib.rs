@@ -3,18 +3,20 @@
 //!
 //! The API is synchronous; async callers should run it on a blocking thread.
 
+mod seal;
 mod sessions;
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use deploymatic_config::AdminRole;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+pub use seal::{SealError, SecretsKey};
 pub use sessions::{AdminSession, NextToken, SessionDevice};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -230,6 +232,21 @@ CREATE TABLE deploy_steps (
 );
 ";
 
+/// Which credentials are encrypted ([`Store::unlock`]). Earlier versions must not open the
+/// database once they are, which the new schema version takes care of.
+const SCHEMA_V10: &str = "
+ALTER TABLE admin_settings ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE managed_secrets ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The tables with credentials, and the column that names them.
+const SETTINGS: (&str, &str) = ("admin_settings", "key");
+const SECRETS: (&str, &str) = ("managed_secrets", "name");
+
+/// Settings that stay as they are: the setup token is a hash that the command line writes
+/// without the key, and the session lifetime is not a secret. Any other is encrypted.
+const PLAIN_SETTINGS: [&str; 2] = [SETUP_TOKEN_SETTING, SESSION_TTL_SETTING];
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -248,6 +265,10 @@ pub enum StoreError {
     LastOwner,
     #[error("admin user {0:?} not found")]
     UserNotFound(String),
+    #[error("the stored credentials are encrypted and there is no key to read them")]
+    SecretsKeyMissing,
+    #[error("stored credential {0:?}: {1}")]
+    Sealed(String, SealError),
 }
 
 /// Lifecycle of a deploy.
@@ -492,6 +513,12 @@ pub const SESSION_TTL_SETTING: &str = "session_ttl_secs";
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Set once by [`Store::unlock`].
+    key: OnceLock<SecretsKey>,
+}
+
+fn is_plain(table: &str, name: &str) -> bool {
+    table == SETTINGS.0 && PLAIN_SETTINGS.contains(&name)
 }
 
 impl Store {
@@ -521,50 +548,55 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
+                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             1 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
+                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             2 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} \
+                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
                      PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             3 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             4 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             5 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             6 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             7 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V8} {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             8 => {
                 conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V9} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                    "BEGIN; {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                ))?;
+            }
+            9 => {
+                conn.execute_batch(&format!(
+                    "BEGIN; {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
                 ))?;
             }
             SCHEMA_VERSION => {}
@@ -572,7 +604,87 @@ impl Store {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            key: OnceLock::new(),
         })
+    }
+
+    // --- Encrypted credentials ----------------------------------------------
+
+    /// Sets the key of the stored credentials, and encrypts the ones that are not yet (or
+    /// were with an earlier key). Returns how many it encrypted.
+    ///
+    /// Fails, changing nothing, when any of them does not decrypt, or when they are
+    /// encrypted and there is no key: going on would lose them one by one.
+    pub fn unlock(&mut self, key: Option<SecretsKey>) -> Result<usize, StoreError> {
+        let conn = self.conn.get_mut().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        let mut changed = 0;
+        for (table, id) in [SETTINGS, SECRETS] {
+            let rows: Vec<(String, String, bool)> = tx
+                .prepare(&format!("SELECT {id}, value, sealed FROM {table}"))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (name, stored, sealed) in rows {
+                let failed = |e| StoreError::Sealed(name.clone(), e);
+                let value = match (&key, sealed) {
+                    (None, true) => return Err(StoreError::SecretsKeyMissing),
+                    (Some(key), true) => match key.open(table, &name, &stored).map_err(failed)? {
+                        (value, true) => value,
+                        (_, false) => continue,
+                    },
+                    (Some(_), false) if !is_plain(table, &name) => stored,
+                    _ => continue,
+                };
+                let Some(key) = &key else { continue };
+                let value = key.seal(table, &name, &value).map_err(failed)?;
+                tx.execute(
+                    &format!("UPDATE {table} SET value = ?2, sealed = 1 WHERE {id} = ?1"),
+                    params![name, value],
+                )?;
+                changed += 1;
+            }
+        }
+        tx.commit()?;
+        if changed > 0 {
+            // What they were before stays in free pages and in the log until rewritten.
+            conn.execute_batch("VACUUM;")?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        if let Some(key) = key {
+            let _ = self.key.set(key);
+        }
+        Ok(changed)
+    }
+
+    /// Whether credentials are encrypted before they are stored.
+    pub fn encrypts_secrets(&self) -> bool {
+        self.key.get().is_some()
+    }
+
+    /// `value` as it is stored, and whether that is encrypted.
+    fn seal(&self, table: &str, name: &str, value: &str) -> Result<(String, bool), StoreError> {
+        match self.key.get() {
+            Some(key) if !is_plain(table, name) => key
+                .seal(table, name, value)
+                .map(|sealed| (sealed, true))
+                .map_err(|e| StoreError::Sealed(name.to_owned(), e)),
+            _ => Ok((value.to_owned(), false)),
+        }
+    }
+
+    fn unseal(
+        &self,
+        table: &str,
+        name: &str,
+        (value, sealed): (String, bool),
+    ) -> Result<String, StoreError> {
+        if !sealed {
+            return Ok(value);
+        }
+        let key = self.key.get().ok_or(StoreError::SecretsKeyMissing)?;
+        key.open(table, name, &value)
+            .map(|(value, _)| value)
+            .map_err(|e| StoreError::Sealed(name.to_owned(), e))
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -1180,6 +1292,7 @@ impl Store {
         smtp_json: &str,
         now: i64,
     ) -> Result<(), StoreError> {
+        let (smtp, sealed) = self.seal(SETTINGS.0, "smtp", smtp_json)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let owners: i64 = tx.query_row(
@@ -1197,9 +1310,9 @@ impl Store {
             params![owner_email, now],
         )?;
         tx.execute(
-            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) \
-             VALUES ('smtp', ?1, ?2)",
-            params![smtp_json, now],
+            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at, sealed) \
+             VALUES ('smtp', ?1, ?2, ?3)",
+            params![smtp, now, sealed],
         )?;
         tx.execute(
             "DELETE FROM admin_settings WHERE key = ?1",
@@ -1212,14 +1325,15 @@ impl Store {
     // --- Admin settings ----------------------------------------------------
 
     pub fn get_admin_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
-        Ok(self
+        let row = self
             .conn()
             .query_row(
-                "SELECT value FROM admin_settings WHERE key = ?1",
+                "SELECT value, sealed FROM admin_settings WHERE key = ?1",
                 params![key],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?)
+            .optional()?;
+        row.map(|row| self.unseal(SETTINGS.0, key, row)).transpose()
     }
 
     pub fn delete_admin_setting(&self, key: &str) -> Result<bool, StoreError> {
@@ -1230,9 +1344,11 @@ impl Store {
     }
 
     pub fn set_admin_setting(&self, key: &str, value: &str, now: i64) -> Result<(), StoreError> {
+        let (value, sealed) = self.seal(SETTINGS.0, key, value)?;
         self.conn().execute(
-            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
-            params![key, value, now],
+            "INSERT OR REPLACE INTO admin_settings (key, value, updated_at, sealed)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![key, value, now, sealed],
         )?;
         Ok(())
     }
@@ -1492,10 +1608,11 @@ impl Store {
         updated_at: i64,
         updated_by: &str,
     ) -> Result<(), StoreError> {
+        let (value, sealed) = self.seal(SECRETS.0, name, value)?;
         self.conn().execute(
-            "INSERT OR REPLACE INTO managed_secrets (name, value, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![name, value, updated_at, updated_by],
+            "INSERT OR REPLACE INTO managed_secrets (name, value, updated_at, updated_by, sealed)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, value, updated_at, updated_by, sealed],
         )?;
         Ok(())
     }
@@ -1525,11 +1642,12 @@ impl Store {
         &self,
     ) -> Result<std::collections::HashMap<String, String>, StoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT name, value FROM managed_secrets")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut stmt = conn.prepare("SELECT name, value, sealed FROM managed_secrets")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
         let mut out = std::collections::HashMap::new();
         for row in rows {
-            let (name, value) = row?;
+            let (name, row) = row?;
+            let value = self.unseal(SECRETS.0, &name, row)?;
             out.insert(name, value);
         }
         Ok(out)

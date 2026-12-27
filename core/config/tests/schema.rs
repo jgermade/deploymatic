@@ -384,6 +384,19 @@ fn cloudflare_pages_target_validation() {
         [path("api_token_env")]
     );
     assert_parse_error(&target(&format!("{valid}          api_token: abc\n")));
+    // Or from a secret of the admin panel, but not from both.
+    let base = format!("          account_id: {account}\n          project: my-site\n");
+    let secret = |name: &str| format!("{base}          api_token_secret: {name}\n");
+    Config::from_yaml(&target(&secret("cloudflare"))).expect("valid target with a secret");
+    for yaml in [
+        secret("Not_A_Name!"),
+        format!(
+            "{}          api_token_env: CF_TOKEN\n",
+            secret("cloudflare")
+        ),
+    ] {
+        assert_eq!(invalid_paths(&target(&yaml)), [path("api_token_secret")]);
+    }
 }
 
 #[test]

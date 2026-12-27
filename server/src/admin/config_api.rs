@@ -633,7 +633,10 @@ fn check_cloudflare_pages(config: &serde_json::Value) -> Result<(), &'static str
             }
         }
     }
-    if config.get("api_token_env").is_some() || text("secret_ref").trim().is_empty() {
+    if config.get("api_token_env").is_some()
+        || config.get("api_token_secret").is_some()
+        || text("secret_ref").trim().is_empty()
+    {
         return Err("Choose the stored secret that holds the Cloudflare API token.");
     }
     Ok(())
@@ -3529,10 +3532,17 @@ async fn require_secrets<B: Backends>(
 
 /// Where each secret is used: `secret name -> ["deploy web-app (fetch)", ...]`.
 fn secret_usage(
+    config: &deploymatic_config::Config,
     projects: &[ManagedProjectRecord],
     targets: &[ManagedTargetRecord],
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut usage: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (name, user) in crate::runtime_overlay::config_secrets(config) {
+        usage
+            .entry(name)
+            .or_default()
+            .push(format!("{user} (configuration file)"));
+    }
     for p in projects {
         if let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&p.config_json) {
             for name in fetch_secrets(&cfg) {
@@ -3582,7 +3592,7 @@ async fn secrets_list<B: Backends>(State(app): State<Arc<App<B>>>, headers: Head
         .await;
     match listed {
         Ok((secrets, projects, targets)) => {
-            let usage = secret_usage(&projects, &targets);
+            let usage = secret_usage(&app.base_config(), &projects, &targets);
             // Values never leave the server: names and metadata only.
             let items: Vec<serde_json::Value> = secrets
                 .into_iter()
@@ -3595,7 +3605,7 @@ async fn secrets_list<B: Backends>(State(app): State<Arc<App<B>>>, headers: Head
                     })
                 })
                 .collect();
-            json_ok(json!({ "secrets": items }))
+            json_ok(json!({ "secrets": items, "encrypted": app.store.encrypts_secrets() }))
         }
         Err(e) => {
             tracing::error!(error = %e, "cannot list managed secrets");
@@ -3706,9 +3716,14 @@ async fn secrets_delete<B: Backends>(
     // Checked and deleted in one store call: nothing can start using the
     // secret in between.
     let lookup = name.clone();
+    let config = app.base_config();
     let outcome = app
         .with_store(move |s| {
-            let usage = secret_usage(&s.list_managed_projects()?, &s.list_managed_targets()?);
+            let usage = secret_usage(
+                &config,
+                &s.list_managed_projects()?,
+                &s.list_managed_targets()?,
+            );
             if let Some(users) = usage.get(&lookup) {
                 return Ok(Err(users.clone()));
             }

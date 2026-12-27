@@ -46,6 +46,7 @@ REPO="jgermade/deploymatic"
 BIN_NAME="deploymatic"
 SERVICE_NAME="deploymatic"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+UNIT_KEY_CONF="${UNIT_PATH}.d/secrets-key.conf"
 CONFIG_DIR="/etc/deploymatic"
 DATA_DIR="/var/lib/deploymatic"
 
@@ -56,7 +57,10 @@ CONTAINER_NAME="deploymatic"
 VOLUME_NAME="deploymatic-data"
 RELEASE_NAME="deploymatic"
 CONFIG_FILE="${CONFIG_DIR}/deploymatic.yaml"
+KEY_FILE="${CONFIG_DIR}/secrets.key"
 CONTAINER_CONFIG="/etc/deploymatic/deploymatic.yaml"
+CONTAINER_KEY="/etc/deploymatic/secrets.key"
+KEY_ENV=""
 
 PREFIX="${DEPLOYMATIC_PREFIX:-/usr/local}"
 VERSION="${DEPLOYMATIC_VERSION:-}"
@@ -656,6 +660,36 @@ setup_service() {
   as_root systemctl daemon-reload
   as_root systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || warn "could not enable ${SERVICE_NAME}.service"
   ok "installed ${UNIT_PATH} (enabled)"
+  setup_service_key
+}
+
+# Makes the key that encrypts the credentials saved in the admin panel, if there is none.
+# It stays out of the data directory: a copy of the database is of no use without it.
+# make_secrets_key OWNER
+make_secrets_key() {
+  as_root test -e "$KEY_FILE" && return 0
+  as_root sh -c 'umask 077; head -c 32 /dev/urandom | base64 >"$1.new" && chown "$2" "$1.new" && chmod 0400 "$1.new" && mv "$1.new" "$1"' \
+    sh "$KEY_FILE" "$1" || die "could not create ${KEY_FILE}"
+  ok "secrets key written to ${KEY_FILE}"
+  warn "back up ${KEY_FILE} apart from the database: without it, the credentials saved in the panel have to be entered again"
+}
+
+# Gives the service its key as a systemd credential: only root can read the file.
+setup_service_key() {
+  service_installed && has_systemd || return 0
+  setup_privileges /etc
+  # Another way to provide it was set up by hand.
+  if as_root grep -rqs "deploymatic-secrets-key\|DEPLOYMATIC_SECRETS_KEY_FILE" "$UNIT_PATH" "${UNIT_PATH}.d" "${CONFIG_DIR}/env"; then return 0; fi
+  _systemd="$(systemctl --version 2>/dev/null | sed -n '1s/^systemd \([0-9]*\).*/\1/p')"
+  if [ "${_systemd:-0}" -lt 247 ]; then
+    warn "systemd is older than 247: the credentials saved in the panel are stored unencrypted"
+    return 0
+  fi
+  make_secrets_key root:root
+  as_root mkdir -p "${UNIT_PATH}.d"
+  as_root sh -c 'printf "[Service]\nLoadCredential=deploymatic-secrets-key:%s\n" "$1" >"$2" && chmod 0644 "$2"' \
+    sh "$KEY_FILE" "$UNIT_KEY_CONF" || die "could not write ${UNIT_KEY_CONF}"
+  as_root systemctl daemon-reload
 }
 
 restart_service_if_running() {
@@ -932,10 +966,29 @@ docker_port() {
 
 docker_healthy() { docker_cmd exec "$CONTAINER_NAME" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; }
 
+# Sets KEY_ENV to the key's path in the container, making the key if there is none.
+setup_container_key() {
+  # Set up by hand; an argument would win over the file.
+  KEY_ENV="$(as_root sed -n 's/^DEPLOYMATIC_SECRETS_KEY_FILE=//p' "${CONFIG_DIR}/env" 2>/dev/null | tail -n 1)"
+  [ -z "$KEY_ENV" ] || return 0
+  KEY_ENV="$CONTAINER_KEY"
+  # Not ours to replace: DeployMatic refuses to start when it cannot read it.
+  as_root test -e "$KEY_FILE" && return 0
+  # The user DeployMatic runs as in the image.
+  make_secrets_key 10001:10001
+  docker_cmd run --rm --entrypoint cat -v "${CONFIG_DIR}:/etc/deploymatic:ro" "$IMAGE_REF" "$CONTAINER_KEY" >/dev/null 2>&1 && return 0
+  # Rootless Docker and user namespaces map the user to another one.
+  as_root rm -f "$KEY_FILE"
+  KEY_ENV=""
+  warn "the container cannot read ${KEY_FILE} (rootless Docker?), so it was removed: the credentials saved in the panel are stored unencrypted. See https://github.com/${REPO}#encrypted-credentials"
+}
+
 # Creates (or recreates) the container from IMAGE_REF with the configuration in
 # $CONFIG_DIR (read-only) and the data in the $VOLUME_NAME volume.
 run_container() {
   docker_cmd pull -q "$IMAGE_REF" >/dev/null || die "could not pull ${IMAGE_REF}"
+  setup_privileges /etc
+  setup_container_key
   if docker_installed; then
     docker_cmd rm -f "$CONTAINER_NAME" >/dev/null
   fi
@@ -947,6 +1000,7 @@ run_container() {
       -p "127.0.0.1:${HOST_PORT}:8080" \
       -v "${VOLUME_NAME}:/var/lib/deploymatic" \
       -v "${CONFIG_DIR}:/etc/deploymatic:ro" \
+      -e "DEPLOYMATIC_SECRETS_KEY_FILE=${KEY_ENV}" \
       --env-file "$_envfile" \
       --label "org.opencontainers.image.version=${VERSION}" \
       "$IMAGE_REF" >/dev/null || die "could not start the container"
@@ -955,6 +1009,7 @@ run_container() {
       -p "127.0.0.1:${HOST_PORT}:8080" \
       -v "${VOLUME_NAME}:/var/lib/deploymatic" \
       -v "${CONFIG_DIR}:/etc/deploymatic:ro" \
+      -e "DEPLOYMATIC_SECRETS_KEY_FILE=${KEY_ENV}" \
       --label "org.opencontainers.image.version=${VERSION}" \
       "$IMAGE_REF" >/dev/null || die "could not start the container"
   fi
@@ -1346,9 +1401,10 @@ helm_uninstall() {
   ok "release removed"
   if [ "$PURGE" -eq 1 ] || { [ "$ASSUME_YES" -eq 0 ] && ask "Also delete its volume (database, audit log)?" n; }; then
     kubectl delete pvc -n "$NAMESPACE" "$RELEASE_NAME" --ignore-not-found >/dev/null
-    ok "volume deleted"
+    kubectl delete secret -n "$NAMESPACE" "${RELEASE_NAME}-secrets-key" --ignore-not-found >/dev/null
+    ok "volume and its secrets key deleted"
   else
-    info "${C_DIM}Kept the ${RELEASE_NAME} volume in ${NAMESPACE}; pass --purge to delete it.${C_RESET}"
+    info "${C_DIM}Kept the ${RELEASE_NAME} volume and its secrets key in ${NAMESPACE}; pass --purge to delete it.${C_RESET}"
   fi
 }
 
@@ -1409,6 +1465,7 @@ do_update() {
   info "Updating $(installed_label "$_current") -> ${VERSION}"
   install_binary
   finish_migration
+  setup_service_key
   restart_service_if_running
 }
 
@@ -1442,7 +1499,8 @@ do_uninstall() {
     if has_systemd; then
       as_root systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
     fi
-    as_root rm -f "$UNIT_PATH"
+    as_root rm -f "$UNIT_PATH" "$UNIT_KEY_CONF"
+    as_root rmdir "${UNIT_PATH}.d" 2>/dev/null || true
     if has_systemd; then as_root systemctl daemon-reload || true; fi
     ok "service removed"
   fi

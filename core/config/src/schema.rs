@@ -596,9 +596,11 @@ pub enum Target {
         /// permission. Required in YAML.
         #[serde(default)]
         api_token_env: Option<String>,
-        /// API token stored in the admin UI (Keys → Secrets), resolved by the server
-        /// for UI-managed targets. Never read from YAML; when set it takes the place
-        /// of `api_token_env`.
+        /// Or the name of a secret stored in the admin panel (Keys → Secrets) that
+        /// holds it.
+        #[serde(default)]
+        api_token_secret: Option<String>,
+        /// The value of that secret, filled in by the server. Never read from YAML.
         #[serde(skip)]
         api_token: Option<SecretRef>,
         /// Optional time limit in seconds (defaults to 600, max 3600).

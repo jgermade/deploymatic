@@ -151,8 +151,28 @@ fn block_on(command: impl Future<Output = Result<(), String>>) -> ExitCode {
 
 async fn run(path: &Path) -> Result<(), String> {
     let config = Config::load(path).map_err(|e| e.to_string())?;
-    let store = deploymatic::selfupdate::open_store(&config.server.database)
-        .map_err(|e| format!("{}: {e}", config.server.database.display()))?;
+    let database = config.server.database.display();
+    let mut store = deploymatic::selfupdate::open_store(&config.server.database)
+        .map_err(|e| format!("{database}: {e}"))?;
+    match store.unlock(deploymatic::secrets_key::load()?) {
+        Ok(0) => {}
+        Ok(count) => tracing::warn!(
+            count,
+            "encrypted the stored credentials; copies of the database made before (backups, \
+             {database}.pre-update) still have them as they were"
+        ),
+        Err(e) => {
+            return Err(format!(
+                "{database}: {e}. Nothing was changed: start it with the key they were \
+                 encrypted with"
+            ));
+        }
+    }
+    if !store.encrypts_secrets() {
+        tracing::warn!(
+            "no secrets key: credentials saved in the admin panel are stored unencrypted"
+        );
+    }
     let interrupted = store
         .fail_interrupted(i64::try_from(deploymatic::now()).unwrap_or(i64::MAX))
         .map_err(|e| e.to_string())?;

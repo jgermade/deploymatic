@@ -4320,6 +4320,8 @@ async fn managed_secrets_are_write_only_and_guarded_while_in_use() {
         .expect("text");
     assert!(listed.contains("artifact-token"));
     assert!(!listed.contains(value), "the value must never be listed");
+    // These tests run without a secrets key, and the panel says so.
+    assert!(listed.contains("\"encrypted\":false"), "{listed}");
 
     // References to unknown secrets are refused.
     let r = post(

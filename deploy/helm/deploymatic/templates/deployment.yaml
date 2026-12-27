@@ -48,6 +48,10 @@ spec:
           env:
             - name: HOME
               value: /var/lib/deploymatic
+            {{- if include "deploymatic.secretsKeyName" . }}
+            - name: DEPLOYMATIC_SECRETS_KEY_FILE
+              value: /run/secrets/deploymatic/secrets.key
+            {{- end }}
             {{- if not .Values.updateCheck }}
             - name: DEPLOYMATIC_UPDATE_CHECK
               value: "off"
@@ -95,6 +99,11 @@ spec:
               mountPath: /var/lib/deploymatic
             - name: tmp
               mountPath: /tmp
+            {{- if include "deploymatic.secretsKeyName" . }}
+            - name: secrets-key
+              mountPath: /run/secrets/deploymatic
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           {{- if .Values.existingConfigSecret }}
@@ -116,6 +125,16 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- with include "deploymatic.secretsKeyName" . }}
+        - name: secrets-key
+          secret:
+            secretName: {{ . }}
+            # Readable by the pod's group (`fsGroup`) when it has one.
+            defaultMode: {{ if $.Values.podSecurityContext.fsGroup }}0440{{ else }}0444{{ end }}
+            items:
+              - key: secrets.key
+                path: secrets.key
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

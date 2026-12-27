@@ -74,8 +74,9 @@ and `/bin`, not `PATH`.
   `branch` it goes to production; any branch other than the project's production one
   makes a preview. `_headers` and `_redirects` are applied; Pages Functions
   (`_worker.js`, `functions/`) are refused. It needs an API token with the
-  "Cloudflare Pages: Edit" permission: `api_token_env` in YAML, or a secret stored in
-  Keys → Secrets in the admin panel.
+  "Cloudflare Pages: Edit" permission: a secret stored in Keys → Secrets in the admin
+  panel (`api_token_secret: <name>` in YAML), or an environment variable
+  (`api_token_env`).
 - **webhook** — sends a JSON `POST` carrying `image@digest` and `digest` to an
   `https://` URL, optionally signed with HMAC-SHA256 (`X-Deploymatic-Signature`)
   via `secret_env`, with redirects disabled.
@@ -273,6 +274,50 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
   See [`deploy/helm/deploymatic`](deploy/helm/deploymatic/README.md) for values and
   for granting deploy rights in other namespaces.
+
+## Encrypted credentials
+
+What is saved in the admin panel (secrets, the GitHub App's key, GitLab and registry
+tokens, webhook secrets, the SMTP password) is encrypted in the database with AES-256-GCM.
+The key is a file outside the database, so a stolen copy or backup of the database does not
+give the credentials away. Whoever controls the running server can still use them: it needs
+the key to work. SSH keys made in the panel are separate files, and are not encrypted.
+
+`setup.sh` and the Helm chart make the key, on install and on the first update after
+v0.2.21, and what was already saved is encrypted on the next start:
+
+| | Where the key is | Who can read it |
+| --- | --- | --- |
+| **Helm** | the Secret `<release>-secrets-key`, mounted in the pod | whoever can read Secrets in the namespace; see [the chart's README](deploy/helm/deploymatic/README.md#encrypted-credentials) |
+| **Docker** | `/etc/deploymatic/secrets.key`, mounted with the configuration | root, and UID 10001 (the container's user) |
+| **systemd** | `/etc/deploymatic/secrets.key`, given to the service as a [credential](https://systemd.io/CREDENTIALS/) | root; the service gets a copy in memory (systemd 247 or newer) |
+
+**Back the key up, apart from the database.** Without it, DeployMatic refuses to start, and
+the credentials have to be entered again. Copies of the database made before the first start
+with the key still have them unencrypted, `<database>.pre-update` included.
+
+By hand (a binary without systemd, Docker Compose, rootless Docker), make one and point
+`DEPLOYMATIC_SECRETS_KEY_FILE` to it. Only the user DeployMatic runs as should read it, and
+it should not be next to the database:
+
+```bash
+(umask 077; head -c 32 /dev/urandom | base64 > secrets.key)
+```
+
+With systemd 250 or newer the file can be encrypted for that machine, with its TPM when it
+has one, so that it is of no use elsewhere:
+
+```bash
+sudo systemd-creds encrypt --name=deploymatic-secrets-key /etc/deploymatic/secrets.key /etc/deploymatic/secrets.key.cred
+```
+
+Then, in `/etc/systemd/system/deploymatic.service.d/secrets-key.conf`, use
+`LoadCredentialEncrypted=deploymatic-secrets-key:/etc/deploymatic/secrets.key.cred` instead
+of `LoadCredential=`, and move `secrets.key` to your backup.
+
+To change the key, put the new one in the first line of the file, leave the old one in the
+second and restart. Once it has started, everything is encrypted with the new one and the
+second line can go.
 
 ## Upgrading from v0.2.7 or earlier (`deployer` → `deploymatic`)
 

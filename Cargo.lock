@@ -1340,7 +1340,10 @@ dependencies = [
 name = "deploymatic-store"
 version = "0.2.21"
 dependencies = [
+ "aes-gcm 0.11.1",
+ "base64 0.22.1",
  "deploymatic-config",
+ "rand 0.10.5",
  "rusqlite",
  "serde",
  "serde_json",
