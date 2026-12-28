@@ -108,9 +108,8 @@
   const dispatchRoleLabel = (role) => (DISPATCH_ROLES[role] || DISPATCH_ROLES.admin).label;
   let newTrigIssuer = "github";
   let newTrigSub = "repo:org/app:environment:production";
-  // OIDC only: claims required besides the subject, each optional.
+  // OIDC only: the workflow it is limited to, optional.
   let newTrigWorkflow = "";
-  let newTrigRepoId = "";
   let newTrigRepo = "";
   let newTrigGitlabProject = "";
   let newTrigBranch = "main";
@@ -453,7 +452,6 @@
     if (match && match.default_branch) {
       newTrigBranch = match.default_branch;
     }
-    newTrigRepoId = match && match.id ? String(match.id) : "";
     if (newTrigKind === "github_oidc") {
       syncGithubOidcSub();
     }
@@ -843,7 +841,6 @@
     newTrigBranch = "main";
     newTrigSub = `repo:${newTrigRepo || "org/app"}:environment:${primaryEnv()}`;
     newTrigWorkflow = "";
-    newTrigRepoId = "";
     newTrigCreators = "";
     newTrigRefPattern = "^v\\d+\\.\\d+\\.\\d+$";
     if (ghConnected && ghRepos.length > 0) {
@@ -1287,7 +1284,19 @@
   };
 
   // --- Stage 01: Triggers ----------------------------------------------------
-  const WORKFLOW_RE = /^[^\s/@]+\/[^\s/@]+\/\.github\/workflows\/[^\s/@]+\.ya?ml@[^\s@]+$/;
+  const WORKFLOW_RE = /^[^\s/@]+\/[^\s/@]+\/\.github\/workflows\/[^\s/@]+\.ya?ml@[^\s@*]+$/;
+  // The claim GitHub signs, from a file name alone: this repository, at the ref of the
+  // subject or, if it names none, the default branch. A ref with wildcards can't complete
+  // it, since the claim is compared exactly.
+  const fullWorkflow = () => {
+    const typed = newTrigWorkflow.trim();
+    const [, file, ref] = typed.match(/^(?:\.github\/workflows\/)?([^\s/@]+\.ya?ml)(?:@(\S+))?$/) || [];
+    const repo = newTrigRepo.trim();
+    if (!file || !repo) return typed;
+    const subRef = (newTrigSub.trim().match(/:ref:(.+)$/) || [])[1];
+    const branch = ghRepos.find((r) => r.full_name === repo)?.default_branch || "main";
+    return `${repo}/.github/workflows/${file}@${ref || subRef || `refs/heads/${branch}`}`;
+  };
   const addTrigger = () => {
     const usesRefPattern = newTrigKind !== "manual" && newTrigKind !== "custom_webhook" &&
       !newTrigKind.endsWith("_oidc") && newTrigKind !== "oidc" && !newTrigKind.endsWith("_branch");
@@ -1312,10 +1321,12 @@
             : newTrigIssuer.trim() || "oidc";
       const claims = {};
       if (newTrigKind === "github_oidc") {
-        if (newTrigWorkflow.trim()) claims.job_workflow_ref = newTrigWorkflow.trim();
-        if (newTrigRepoId.trim()) claims.repository_id = newTrigRepoId.trim();
+        if (newTrigWorkflow.trim()) claims.job_workflow_ref = fullWorkflow();
+        // The subject only has the repository's name, which another one could take later.
+        const id = ghRepos.find((r) => r.full_name === newTrigRepo.trim())?.id;
+        if (id) claims.repository_id = String(id);
         if (claims.job_workflow_ref && !WORKFLOW_RE.test(claims.job_workflow_ref)) {
-          notify("err", "Workflow: write it as owner/repo/.github/workflows/file.yml@refs/heads/main.");
+          notify("err", "Workflow: write its file name (deploy.yml) or owner/repo/.github/workflows/file.yml@refs/heads/main.");
           return false;
         }
       }
@@ -1426,7 +1437,8 @@
 
   const triggerDetail = (t) => {
     if (t.kind === "oidc" || t.kind === "github_oidc" || t.kind === "gitlab_oidc") {
-      const extra = Object.entries(t.claims || {}).map(([k, v]) => `${k} ${v}`);
+      const names = { job_workflow_ref: "workflow", repository_id: "repository ID" };
+      const extra = Object.entries(t.claims || {}).map(([k, v]) => `${names[k] || k} ${v}`);
       return [t.sub || "—", ...extra].join(" · ");
     }
     if (t.kind === "github_branch") {
@@ -2679,13 +2691,9 @@
             </div>
             <div>
               <label for="tr-gh-wf">Only this workflow (optional)</label>
-              <input id="tr-gh-wf" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="owner/app/.github/workflows/deploy.yml@refs/heads/main" :value="newTrigWorkflow" @input="newTrigWorkflow = $event.target.value" />
-              <p class="field-hint">Any other workflow of the repository is refused.</p>
-            </div>
-            <div>
-              <label for="tr-gh-rid">Repository ID (optional)</label>
-              <input id="tr-gh-rid" type="text" class="mono" inputmode="numeric" autocomplete="off" pattern="[0-9]*" placeholder="123456789" :value="newTrigRepoId" @input="newTrigRepoId = $event.target.value" />
-              <p class="field-hint">Refuses another repository that takes this one's name later. Filled in when the repository comes from a connected GitHub App.</p>
+              <input id="tr-gh-wf" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="deploy.yml" :value="newTrigWorkflow" @input="newTrigWorkflow = $event.target.value" />
+              <p class="field-hint" :if="fullWorkflow() === newTrigWorkflow.trim()">Any other workflow of the repository is refused.</p>
+              <p class="field-hint" :else>Allows only <code>{{ fullWorkflow() }}</code>.</p>
             </div>
           </div>
 

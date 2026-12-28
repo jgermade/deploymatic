@@ -7,8 +7,10 @@
 //! `member`). Every authorization decision goes through `deploymatic-policy`.
 
 mod api;
+mod cluster_api;
 mod config_api;
 mod gate;
+mod passkey_confirm;
 mod passkey_info;
 mod spa;
 mod ui;
@@ -155,7 +157,8 @@ pub(crate) fn router<B: Backends>(admin: &AdminState) -> Router<Arc<App<B>>> {
         .route("/settings/smtp", post(settings_smtp_post::<B>))
         .merge(api::router::<B>())
         .merge(config_api::router::<B>())
-        .merge(update_api::router::<B>());
+        .merge(update_api::router::<B>())
+        .merge(cluster_api::router::<B>());
 
     if spa::HAS_SPA {
         // SPA pages use canonical trailing-slash URLs (`/targets/`, `/deploys/7/`),

@@ -136,6 +136,19 @@ rbac:
   #      - apiGroups: ["*"]      # plus Secrets (Helm stores releases in them)
   #        resources: ["*"]
   #        verbs: ["*"]
+  # Lets owners grant DeployMatic any other namespace from the panel, each one confirmed
+  # with a passkey. Whoever takes over an owner's account can then reach every
+  # application in the cluster and its Secrets. Needs Kubernetes 1.30 or newer.
+  panelGrants:
+    enabled: false
+    # Besides kube-system, kube-public, kube-node-lease and DeployMatic's own: list here
+    # those of the cluster's operators (cert-manager, the database's…).
+    protectedNamespaces: []
+    # What it can do inside each granted namespace.
+    rules:
+      - apiGroups: ["*"]
+        resources: ["*"]
+        verbs: ["*"]
   # What the kubernetes target needs: `kubectl set image` and `kubectl rollout status`.
   defaultRules:
     - apiGroups: ["apps"]

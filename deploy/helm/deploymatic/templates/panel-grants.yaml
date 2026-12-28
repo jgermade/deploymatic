@@ -1,0 +1,122 @@
+{{- if .Values.rbac.panelGrants.enabled }}
+{{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version }}
+{{- fail "rbac.panelGrants needs Kubernetes 1.30 or newer: an admission policy protects the namespaces that must not be granted" }}
+{{- end }}
+{{- $role := include "deploymatic.panelGrantsRole" . }}
+{{- $account := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "deploymatic.serviceAccountName" .) }}
+# What DeployMatic can do in a namespace granted from the panel. Bound there with a
+# RoleBinding, so it never reaches another namespace or the cluster's own objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+rules:
+  {{- toYaml .Values.rbac.panelGrants.rules | nindent 2 }}
+---
+# Granting: only that role can be bound (`bind`), and only the RoleBinding with its name
+# read or deleted. RBAC cannot leave namespaces out: the policy below does.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}-granter
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [{{ $role }}]
+    verbs: [bind]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames: [{{ $role }}]
+    verbs: [get, delete]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $role }}-granter
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $role }}-granter
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "deploymatic.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: from-deploymatic
+      expression: {{ printf "request.userInfo.username == '%s'" $account | quote }}
+  validations:
+    - expression: {{ printf "!(object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '%s' && request.namespace in ['%s'])" $role (include "deploymatic.protectedNamespaces" . | splitList "," | join "', '") | quote }}
+      message: DeployMatic cannot be granted this namespace.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+spec:
+  policyName: {{ $role }}
+  validationActions: [Deny]
+{{- if .Values.selfUpdate.enabled }}
+---
+# As in the namespaces: Helm re-applies these on every upgrade, and the API server only
+# accepts that for the roles because they do not change.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}-updater
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    resourceNames: [{{ $role }}, {{ $role }}-granter, {{ $role }}-updater]
+    verbs: [get, patch]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [{{ $role }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $role }}-updater
+  labels:
+    {{- include "deploymatic.rbacLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $role }}-updater
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "deploymatic.updaterName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

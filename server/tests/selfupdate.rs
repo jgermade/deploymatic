@@ -14,6 +14,11 @@ use serde_json::{Value, json};
 
 const ID: &str = "0123456789abcdef";
 
+/// Serializes the tests that write and run programs: another thread's `fork()` while a
+/// program is still open for writing makes running it fail (`ETXTBSY`), and these
+/// share the request ID, which names a temporary file.
+static SCRIPT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "deploymatic-updater-test-{}-{name}",
@@ -100,6 +105,7 @@ fn template() -> Value {
 
 #[tokio::test]
 async fn the_updater_starts_one_job_per_request() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("tick");
     let channel = channel(&dir);
 
@@ -138,6 +144,7 @@ async fn the_updater_starts_one_job_per_request() {
 
 #[tokio::test]
 async fn the_updater_reports_what_it_cannot_start() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("refused");
     let channel = channel(&dir);
     // The updater does not trust the server: no downgrades.
@@ -229,6 +236,7 @@ fn calls(dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn upgrades_by_the_digest_whose_signature_was_verified() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("upgrade");
     // More than the usual output limit: values hold the whole configuration.
     let filler = "x".repeat(20_000);
@@ -258,6 +266,7 @@ async fn upgrades_by_the_digest_whose_signature_was_verified() {
 
 #[tokio::test]
 async fn refuses_before_upgrading() {
+    let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("refuse");
     fs::write(dir.join("values.json"), "null").expect("values");
     fs::write(dir.join("Chart.yaml"), "version: 999.0.0\n").expect("chart");

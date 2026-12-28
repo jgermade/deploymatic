@@ -4,6 +4,7 @@
 
 mod admin;
 mod api;
+pub mod cluster;
 mod github;
 mod gitlab;
 mod mailer;
@@ -76,6 +77,7 @@ pub struct App<B: Backends> {
     update_status: RwLock<version::UpdateStatus>,
     latest_release_url: String,
     pub(crate) self_update: Option<selfupdate::SelfUpdate>,
+    pub(crate) cluster: Option<cluster::Cluster>,
 }
 
 /// Where the YAML configuration was loaded from, and each project's YAML text as
@@ -142,6 +144,7 @@ impl<B: Backends> App<B> {
             }),
             latest_release_url: version::LATEST_RELEASE_URL.to_owned(),
             self_update: None,
+            cluster: None,
         })
     }
 
@@ -380,6 +383,12 @@ impl<B: Backends> App<B> {
     /// Lets owners update this install from the admin panel (Helm chart only).
     pub fn with_self_update(mut self, self_update: selfupdate::SelfUpdate) -> Self {
         self.self_update = Some(self_update);
+        self
+    }
+
+    /// The Kubernetes cluster this server runs in.
+    pub fn with_cluster(mut self, cluster: cluster::Cluster) -> Self {
+        self.cluster = Some(cluster);
         self
     }
 

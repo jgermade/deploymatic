@@ -596,6 +596,7 @@ async fn cookies_are_locked_to_the_host_over_https() {
 /// The passkey that confirms an update answers for the version it was asked for.
 #[tokio::test]
 async fn an_update_is_confirmed_with_a_passkey_for_one_version() {
+    let _guard = SCRIPT_LOCK.lock().await;
     use deploymatic::selfupdate::{Channel, SelfUpdate};
     use deploymatic::version::Version;
     use std::os::unix::fs::PermissionsExt as _;
@@ -647,5 +648,110 @@ async fn an_update_is_confirmed_with_a_passkey_for_one_version() {
     assert_eq!(status, StatusCode::FORBIDDEN, "one use");
     let recorded = std::fs::read_to_string(&calls).unwrap_or_default();
     assert!(!recorded.contains("patch"), "nothing was asked: {recorded}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Letting DeployMatic into a namespace: owners only, never a protected one, and only the
+/// one the passkey confirmed.
+#[tokio::test]
+async fn a_namespace_is_granted_with_a_passkey() {
+    let _guard = SCRIPT_LOCK.lock().await;
+    use deploymatic::cluster::{Cluster, Grants};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = std::env::temp_dir().join(format!("deploymatic-grant-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let kubectl = dir.join("kubectl");
+    let calls = dir.join("calls");
+    // Knows one binding: the file `granted`.
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$1 $2\" in\n\
+         'auth can-i') [ -e granted ] || {{ echo no; exit 1; }}; echo yes ;;\n\
+         'get rolebinding') [ -e granted ] && echo found; true ;;\n\
+         'create rolebinding') touch granted ;;\n\
+         'delete rolebinding') mv granted gone ;;\nesac\n",
+        dir.display()
+    );
+    std::fs::write(&kubectl, script).expect("write");
+    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let grants = Grants {
+        role: "dm-deployer".into(),
+        account: "dm:deploymatic".into(),
+        protected: vec!["kube-system".into()],
+    };
+    let app =
+        |grants| admin_app(0, seeded_store()).with_cluster(Cluster::new(kubectl.clone(), grants));
+    let start = "/api/admin/cluster/grant/start";
+    let finish = "/api/admin/cluster/grant/finish";
+
+    // Where the chart does not enable it, there is nothing to ask for.
+    let off = serve_admin(app(None)).await;
+    let mut browser = Browser::signed_in(&off, OPS).await;
+    let (status, _) = browser
+        .post(&off, start, json!({ "namespace": "shop" }))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let h = serve_admin(app(Some(grants))).await;
+    let mut browser = Browser::signed_in(&h, OPS).await;
+    let (status, body) = browser
+        .post(&h, start, json!({ "namespace": "shop" }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("passkey"), "{body}");
+    let mut key = browser.add_passkey(&h, OPS).await;
+
+    let mut admin = Browser::signed_in(&h, "second@example.com").await;
+    for path in [start, "/api/admin/cluster/revoke"] {
+        let (status, _) = admin.post(&h, path, json!({ "namespace": "shop" })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    for (namespace, expected) in [
+        ("kube-system", StatusCode::FORBIDDEN),
+        ("--all", StatusCode::BAD_REQUEST),
+        ("a b", StatusCode::BAD_REQUEST),
+        ("", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = browser
+            .post(&h, start, json!({ "namespace": namespace }))
+            .await;
+        assert_eq!(status, expected, "{namespace:?}");
+    }
+
+    let (status, asked) = browser
+        .post(&h, start, json!({ "namespace": "shop" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let answer = json!({
+        "challenge_id": asked["challenge_id"], "credential": key.get(&asked["options"])
+    });
+    // What confirms a grant confirms nothing else.
+    let (status, _) = browser
+        .post(&h, "/api/admin/update/finish", answer.clone())
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let recorded = || std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(!recorded().contains("create rolebinding"), "{}", recorded());
+    let (status, body) = browser.post(&h, finish, answer.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected = "create namespace shop\ncreate rolebinding dm-deployer --namespace shop \
+                    --clusterrole=dm-deployer --serviceaccount=dm:deploymatic\n";
+    assert!(recorded().ends_with(expected), "{}", recorded());
+    let (status, _) = browser.post(&h, finish, answer).await;
+    assert_ne!(status, StatusCode::OK, "one use");
+    let (status, _) = browser
+        .post(&h, start, json!({ "namespace": "shop" }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "already granted");
+
+    let (status, _) = browser
+        .post(
+            &h,
+            "/api/admin/cluster/revoke",
+            json!({ "namespace": "shop" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(dir.join("gone").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

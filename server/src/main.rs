@@ -207,6 +207,7 @@ async fn run(path: &Path) -> Result<(), String> {
     );
     let self_update = Channel::from_env(tools.kubectl.as_deref())?
         .map(|channel| SelfUpdate::new(channel, config.server.database.clone()));
+    let cluster = deploymatic::cluster::Cluster::from_env(tools.kubectl.as_deref());
     let has_s3 = config
         .projects
         .values()
@@ -285,6 +286,12 @@ async fn run(path: &Path) -> Result<(), String> {
             self_update.database.clone(),
         );
         app = app.with_self_update(self_update);
+    }
+    if let Some(cluster) = cluster {
+        if cluster.grants_enabled() {
+            tracing::info!("granting namespaces from the admin panel enabled");
+        }
+        app = app.with_cluster(cluster);
     }
     app.load_config_source(path);
     app.load_ui_notifications().await;

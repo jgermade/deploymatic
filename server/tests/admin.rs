@@ -287,6 +287,10 @@ async fn start_admin(delay_ms: u64) -> AdminHarness {
     start_admin_with_store(delay_ms, seeded_store()).await
 }
 
+/// Serializes the tests that write and run programs: another thread's `fork()` while a
+/// program is still open for writing makes running it fail (`ETXTBSY`).
+static SCRIPT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn start_admin_with_self_update(
     self_update: deploymatic::selfupdate::SelfUpdate,
 ) -> AdminHarness {
@@ -4595,6 +4599,7 @@ async fn oidc_trigger_sub_patterns_are_checked_on_save() {
 /// running deploy, and always with a passkey.
 #[tokio::test]
 async fn self_update_checks_everything_before_asking_for_a_passkey() {
+    let _guard = SCRIPT_LOCK.lock().await;
     use deploymatic::selfupdate::{Channel, SelfUpdate};
     use deploymatic::version::Version;
     use std::os::unix::fs::PermissionsExt as _;

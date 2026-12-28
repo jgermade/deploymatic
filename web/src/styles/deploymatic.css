@@ -5430,6 +5430,20 @@ c79-entity-icon {
 }
 
 /* GitHub Actions workflow shown under an OIDC trigger (ProjectsPage). */
+/* Whether DeployMatic may deploy to a target's namespace. */
+.ns-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.ns-access p {
+  margin: 0;
+}
+
 .oidc-snippet {
   display: flex;
   flex-direction: column;
