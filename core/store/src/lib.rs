@@ -16,7 +16,7 @@ use serde::Serialize;
 pub use seal::{SealError, SecretsKey};
 pub use sessions::{AdminSession, NextToken, SessionDevice};
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE deploys (
@@ -239,6 +239,29 @@ ALTER TABLE admin_settings ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE managed_secrets ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;
 ";
 
+/// What each deploy is made of (JSON, for the panel to draw) and what it did.
+const SCHEMA_V11: &str = "
+CREATE TABLE deploy_log (
+    id        INTEGER PRIMARY KEY,
+    deploy_id INTEGER NOT NULL REFERENCES deploys (id) ON DELETE CASCADE,
+    at        INTEGER NOT NULL,
+    stage     TEXT    NOT NULL,
+    event     TEXT    NOT NULL,
+    message   TEXT    NOT NULL
+);
+CREATE INDEX deploy_log_deploy ON deploy_log (deploy_id, id);
+CREATE TABLE deploy_plans (
+    deploy_id INTEGER PRIMARY KEY REFERENCES deploys (id) ON DELETE CASCADE,
+    plan      TEXT    NOT NULL
+);
+";
+
+/// `MIGRATIONS[n]` takes a database from version `n` to `n + 1`.
+const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+    SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+];
+
 /// The tables with credentials, and the column that names them.
 const SETTINGS: (&str, &str) = ("admin_settings", "key");
 const SECRETS: (&str, &str) = ("managed_secrets", "name");
@@ -388,6 +411,18 @@ pub struct StepRecord {
     pub digest: String,
     /// `None` while it has not run (also when an earlier delivery failed).
     pub succeeded: Option<bool>,
+}
+
+/// One line of a deploy's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogLine {
+    pub at: i64,
+    /// The part of the deploy's plan it belongs to: `trigger`, `fetch:<n>`, `transform`,
+    /// `target:<n>` or, about the whole deploy, `finish`.
+    pub stage: String,
+    /// `start`, `done` or `fail` when it changes the state of its part; empty otherwise.
+    pub event: String,
+    pub message: String,
 }
 
 /// A registered WebAuthn passkey belonging to an admin.
@@ -545,62 +580,15 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V1} {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
-                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            1 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V2} {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
-                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            2 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V3} {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} \
-                     PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            3 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V4} {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            4 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V5} {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            5 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V6} {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            6 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V7} {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            7 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V8} {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            8 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V9} {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            9 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA_V10} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-            }
-            SCHEMA_VERSION => {}
-            newer => return Err(StoreError::UnsupportedSchema(newer)),
+        let pending = usize::try_from(version)
+            .ok()
+            .and_then(|v| MIGRATIONS.get(v..))
+            .ok_or(StoreError::UnsupportedSchema(version))?;
+        if !pending.is_empty() {
+            conn.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
+                pending.concat()
+            ))?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -797,6 +785,60 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds lines to the log of a deploy.
+    pub fn add_log(&self, id: i64, lines: &[LogLine]) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for line in lines {
+            tx.execute(
+                "INSERT INTO deploy_log (deploy_id, at, stage, event, message) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, line.at, line.stage, line.event, line.message],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The log of a deploy, oldest line first. Empty for the ones made before it existed.
+    pub fn log(&self, id: i64) -> Result<Vec<LogLine>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT at, stage, event, message FROM deploy_log WHERE deploy_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![id], |r| {
+            Ok(LogLine {
+                at: r.get(0)?,
+                stage: r.get(1)?,
+                event: r.get(2)?,
+                message: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records what a deploy is made of. It does not change later, whatever the
+    /// configuration does.
+    pub fn set_plan(&self, id: i64, plan: &serde_json::Value) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT INTO deploy_plans (deploy_id, plan) VALUES (?1, ?2)",
+            params![id, plan.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// What a deploy is made of; `None` for the ones made before it was recorded.
+    pub fn plan(&self, id: i64) -> Result<Option<serde_json::Value>, StoreError> {
+        let plan: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT plan FROM deploy_plans WHERE deploy_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(plan.and_then(|p| serde_json::from_str(&p).ok()))
     }
 
     /// Marks a deploy as finished: succeeded if `error` is `None`, failed otherwise.

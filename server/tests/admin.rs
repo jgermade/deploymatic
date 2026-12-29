@@ -944,6 +944,8 @@ async fn admin_rollback_repeats_the_digests_of_the_steps() {
         detail["steps"],
         json!([{ "name": "web", "digest": web, "succeeded": true }])
     );
+    let first = detail["log"][0]["message"].as_str().expect("log");
+    assert!(first.ends_with(&format!(", repeats #{source})")), "{first}");
 }
 
 #[tokio::test]

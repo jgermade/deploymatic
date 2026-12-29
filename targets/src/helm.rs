@@ -96,8 +96,60 @@ pub async fn run(
     args.push(OsString::from(spec.chart));
 
     let proc_timeout = timeout.saturating_add(Duration::from_secs(15));
-    process::run(Spec::new(helm, proc_timeout).args(args))
+    job.log.note(describe(spec, job));
+    let output = process::run(Spec::new(helm, proc_timeout).args(args))
         .await
         .map_err(|e| format!("helm upgrade failed: {e}"))?;
+    job.log.note(match revision(&output.stdout) {
+        Some(n) => format!("helm: deployed and ready, revision {n}"),
+        None => "helm: deployed and ready".to_owned(),
+    });
     Ok(())
+}
+
+/// What is about to change, for the deploy's log.
+fn describe(spec: &TargetSpec<'_>, job: &Job) -> String {
+    let version = spec.chart_version.map_or(String::new(), |v| {
+        format!(" {}", job.trigger.render_template(v, &job.version))
+    });
+    let values = if spec.reuse_values {
+        "keeping the installed values"
+    } else {
+        "with the values configured here"
+    };
+    let sets: Vec<String> = [
+        (spec.set_image, job.reference()),
+        (spec.set_digest, job.digest.clone()),
+        (spec.set_version, job.version.clone()),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| key.map(|k| format!(", {k}={value}")))
+    .collect();
+    format!(
+        "helm: release {} in {}, chart {}{version}, {values}{}",
+        spec.release,
+        spec.namespace,
+        spec.chart,
+        sets.concat()
+    )
+}
+
+/// The revision in helm's summary. What comes after `NOTES:` is the chart's text.
+fn revision(stdout: &str) -> Option<u64> {
+    stdout
+        .lines()
+        .take_while(|line| !line.starts_with("NOTES:"))
+        .find_map(|line| line.strip_prefix("REVISION:")?.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::revision;
+
+    #[test]
+    fn the_revision_comes_from_the_summary_not_from_the_chart() {
+        let out = "Release \"app\" has been upgraded.\nSTATUS: deployed\nREVISION: 14\nNOTES:\nREVISION: 99\n";
+        assert_eq!(revision(out), Some(14));
+        assert_eq!(revision("STATUS: deployed\nNOTES:\nREVISION: 99"), None);
+    }
 }

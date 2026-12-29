@@ -29,6 +29,7 @@ fn job() -> Job {
         ssh_identity_file: None,
         fetch: None,
         registries: Default::default(),
+        log: Default::default(),
     }
 }
 
@@ -517,7 +518,11 @@ async fn kubernetes_without_kubectl_fails() {
 async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
     let _guard = SCRIPT_LOCK.lock().await;
     let dir = test_dir("helm-ok");
-    let helm = fake(&dir, "helm", "exit 0");
+    let helm = fake(
+        &dir,
+        "helm",
+        "printf 'STATUS: deployed\\nREVISION: 14\\nNOTES:\\nchart text\\n'",
+    );
     let target = Target::Helm {
         release: "api".into(),
         namespace: "prod".into(),
@@ -532,11 +537,12 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
         context: Some("prod-ctx".into()),
         timeout_secs: Some(240),
     };
+    let job = job();
     runner(Tools {
         helm: Some(helm.clone()),
         ..Default::default()
     })
-    .run(&target, &job())
+    .run(&target, &job)
     .await
     .expect("helm deployed");
 
@@ -545,13 +551,23 @@ async fn helm_upgrades_with_atomic_wait_and_digest_set_string() {
     let expected_prefix = format!(
         "|upgrade|--install|--atomic|--wait|--timeout|240s|--namespace|prod|--kubeconfig|/etc/deploymatic/kubeconfig|--kube-context|prod-ctx|-f|/etc/deploymatic/values-prod.yaml|--set-string|image.ref={}|--set-string|image.digest={}|--set-string|image.tag=v1.2.3|api|oci://ghcr.io/owner/charts/api @ ",
         reference(),
-        job().digest
+        job.digest
     );
     assert!(
         recorded[0].starts_with(&expected_prefix),
         "actual:   {}\nexpected: {expected_prefix}",
         recorded[0]
     );
+    let log: Vec<String> = job
+        .log
+        .take()
+        .into_iter()
+        .map(|line| line.message)
+        .collect();
+    assert_eq!(log.len(), 2, "{log:?}");
+    let start = "helm: release api in prod, chart oci://ghcr.io/owner/charts/api, ";
+    assert!(log[0].starts_with(start), "{log:?}");
+    assert_eq!(log[1], "helm: deployed and ready, revision 14");
 }
 
 /// `reuse_values` keeps the release's values and never installs; the chart is pulled at
