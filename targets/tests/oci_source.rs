@@ -1,13 +1,17 @@
 //! `OciArtifactSource` against a minimal in-process OCI registry.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use deploymatic_artifact::{OciResolver, RegistryCredentials, Resolver};
 use deploymatic_targets::OciArtifactSource;
 use deploymatic_targets::s3::{ArtifactSource, TITLE_ANNOTATION};
 use oci_client::client::{ClientConfig, ClientProtocol, ImageLayer};
@@ -34,7 +38,7 @@ async fn serve_path(State(registry): State<Arc<Registry>>, Path(path): Path<Stri
                     (header::CONTENT_TYPE, MANIFEST_TYPE.to_owned()),
                     (
                         header::HeaderName::from_static("docker-content-digest"),
-                        reference.to_owned(),
+                        digest(body),
                     ),
                 ],
                 body.clone(),
@@ -67,10 +71,14 @@ async fn start(registry: Registry) -> String {
 }
 
 fn source() -> OciArtifactSource {
-    OciArtifactSource::with_config(ClientConfig {
+    OciArtifactSource::with_config(plain_http)
+}
+
+fn plain_http() -> ClientConfig {
+    ClientConfig {
         protocol: ClientProtocol::Http,
         ..Default::default()
-    })
+    }
 }
 
 struct Layer {
@@ -226,4 +234,64 @@ fn annotations_are_a_map() {
     let layer = file("a", "b");
     let map: BTreeMap<String, String> = serde_json::from_value(layer.annotations).expect("map");
     assert_eq!(map[TITLE_ANNOTATION], "a");
+}
+
+/// Like `start`, for whoever has the password in `valid` only.
+async fn start_private(registry: Registry, valid: Arc<Mutex<&'static str>>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let host = format!("127.0.0.1:{}", listener.local_addr().expect("addr").port());
+    let challenge = format!("Bearer realm=\"http://{host}/token\",service=\"test\"");
+    let auth = move |request: Request, next: Next| {
+        let (valid, challenge) = (*valid.lock().expect("lock"), challenge.clone());
+        async move {
+            let sent = request.headers().get(header::AUTHORIZATION);
+            let sent = sent.and_then(|v| v.to_str().ok()).unwrap_or_default();
+            if request.uri().path() == "/token" {
+                // The registry's token is the login it was asked with.
+                let login = sent.trim_start_matches("Basic ");
+                return axum::Json(json!({ "token": login })).into_response();
+            }
+            let login = STANDARD.encode(format!("x-access-token:{valid}"));
+            if sent != format!("Bearer {login}") {
+                let challenge = [(header::WWW_AUTHENTICATE, challenge)];
+                return (StatusCode::UNAUTHORIZED, challenge).into_response();
+            }
+            next.run(request).await
+        }
+    };
+    let app = Router::new()
+        .route("/v2/{*path}", get(serve_path))
+        .with_state(Arc::new(registry))
+        .fallback(|| async { "{}" })
+        .layer(middleware::from_fn(auth));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    host
+}
+
+// Each deploy lends the token of its CI job, which expires with it.
+#[tokio::test]
+async fn each_deploy_reads_the_registry_with_its_own_credentials() {
+    let valid = Arc::new(Mutex::new("first"));
+    let (mut registry, digest) = artifact(vec![file("index.html", "hi")]);
+    let manifest = registry.manifests[&digest].clone();
+    registry.manifests.insert("1.0.0".into(), manifest);
+    let host = start_private(registry, Arc::clone(&valid)).await;
+    let image = format!("{host}/owner/site");
+    let login = |password| RegistryCredentials::single(&host, "x-access-token", password);
+
+    let resolver = OciResolver::with_config_and_credentials(plain_http, Default::default());
+    let source = source();
+    for password in ["first", "second"] {
+        *valid.lock().expect("lock") = password;
+        let resolved = resolver.resolve(&image, "1.0.0", &login(password)).await;
+        assert_eq!(resolved.expect(password).as_str(), digest);
+        let files = source.files(&image, &digest, &login(password)).await;
+        assert_eq!(files.expect(password).len(), 1);
+    }
+    // Nor does a deploy without credentials get the ones of another.
+    let none = RegistryCredentials::default();
+    assert!(resolver.resolve(&image, "1.0.0", &none).await.is_err());
+    assert!(source.files(&image, &digest, &none).await.is_err());
 }
