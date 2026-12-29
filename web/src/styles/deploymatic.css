@@ -1131,19 +1131,15 @@ button.link {
   color: var(--accent);
 }
 
-.deploy-log {
-  margin-top: var(--space-5);
+.deploy-log .meta-grid {
+  margin-top: 0;
 }
 
-.deploy-log-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
+.deploy-log h3 {
+  margin: var(--space-5) 0 var(--space-2);
 }
 
-.deploy-log-head h2 {
+.deploy-log .code-block {
   margin: 0;
 }
 
@@ -3603,12 +3599,6 @@ select.dash-status-select {
   background: var(--surface-alt);
 }
 
-.pipe-node[aria-pressed="true"] {
-  background: var(--pipe-bg);
-  border-color: var(--pipe);
-  box-shadow: 0 0 0 1px var(--pipe);
-}
-
 .pipe-node:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
@@ -3654,20 +3644,6 @@ select.dash-status-select {
 .pipe-state {
   color: var(--pipe);
   font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-}
-
-.pipe-hint {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-.pipe-details h2 {
-  margin: 0;
-}
-
-.pipe-details h2 .muted {
-  font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
 }
 

@@ -1,7 +1,8 @@
 <script :setup="{ deployId }">
-  const [{ apiGet, apiPost, navigate, notify, confirmAction }, fmt] = await $importAll([
+  const [{ apiGet, apiPost, navigate, notify, confirmAction }, fmt, { startSheetDrag }] = await $importAll([
     "../lib/api.js",
     "../lib/format.js",
+    "../lib/sheet.js",
   ]);
 
   let loading = true;
@@ -13,11 +14,22 @@
   let canRollback = false;
   let errorMsg = "";
 
-  // One node picked in the pipeline: the log shows only its lines.
-  let picked = "";
-  const pick = (id) => {
-    picked = picked === id ? "" : id;
+  // What the dialog shows: a node of the pipeline, by its id, or the whole log ("log").
+  // It stays when the dialog closes, which takes a moment to go.
+  let shown = "log";
+  const dialog = () => document.getElementById("deploy-dialog");
+  const show = (what) => {
+    shown = what;
+    copied = "";
+    const dlg = dialog();
+    if (dlg && !dlg.open) dlg.showModal();
+    dlg?.querySelector(".modal-body")?.scrollTo(0, 0);
   };
+  const close = () => dialog()?.close();
+  const onDialogClick = (ev) => {
+    if (ev.target === ev.currentTarget) close();
+  };
+  const onDialogDrag = (ev) => startSheetDrag(ev, close);
 
   const load = async () => {
     loading = true;
@@ -210,7 +222,7 @@
 
   let view = { nodes: [], links: [], rows: 1 };
   const inColumn = (col) => view.nodes.filter((n) => n.col === col);
-  const pickedNode = () => view.nodes.find((n) => n.id === picked) || null;
+  const shownNode = () => view.nodes.find((n) => n.id === shown) || null;
 
   // While it runs, the page follows it.
   let timer = null;
@@ -237,17 +249,22 @@
         : "No log: nothing was noted, or the deploy is older than the log.",
     ].join("\n");
 
+  // Said in the button: a toast would be under the dialog.
+  let copied = "";
+  let copiedTimer = null;
   const copyLog = async () => {
     try {
       await navigator.clipboard.writeText(logText());
-      notify("ok", "Copied the log to the clipboard.");
+      copied = "Copied";
     } catch {
-      notify("err", "Could not copy to the clipboard.");
+      copied = "Could not copy";
     }
+    window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => (copied = ""), 2500);
   };
+  $destroyed(() => window.clearTimeout(copiedTimer));
 
-  const shownLog = () =>
-    picked ? logLines(log.filter((l) => l.stage === picked)) || "Nothing noted here." : logText();
+  const nodeLog = () => logLines(log.filter((l) => l.stage === shown)) || "Nothing noted here.";
 
   await follow();
 </script>
@@ -271,6 +288,7 @@
         <span :class="fmt.statusBadgeClass(deploy.status)">
           <span class="beacon"></span>{{ deploy.status }}
         </span>
+        <button type="button" class="btn secondary sm" aria-haspopup="dialog" @click="show('log')">View log</button>
         <button type="button" class="btn danger sm" :if="canCancel" @click="cancelDeploy">
           Cancel queued
         </button>
@@ -293,8 +311,8 @@
           type="button"
           :class="`pipe-node ${n.state}`"
           :style="`--col: ${col * 2 + 1}; --row: ${n.row + 2}`"
-          :aria-pressed="picked === n.id ? 'true' : 'false'"
-          @click="pick(n.id)"
+          aria-haspopup="dialog"
+          @click="show(n.id)"
         >
           <span class="pipe-icon" aria-hidden="true">
             <svg :if="n.state === 'done'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
@@ -309,31 +327,42 @@
       </div>
     </div>
 
-    <section class="pipe-details" :if="pickedNode()" aria-labelledby="pipe-details-title">
-      <h2 id="pipe-details-title">{{ pickedNode().title }} <span class="muted">{{ pickedNode().status }}</span></h2>
-      <div class="meta-grid">
-        <div class="meta-item" :each="f in pickedNode().facts" :key="f.label">
-          <div class="meta-label">{{ f.label }}</div>
-          <div class="meta-val">{{ f.value }}</div>
-        </div>
-      </div>
-    </section>
-    <p class="muted pipe-hint" :else>Pick a part of the deploy to see its details.</p>
-
     <div class="diag-box" :if="deploy.error">{{ deploy.error }}</div>
-
-    <section class="deploy-log" aria-labelledby="deploy-log-title">
-      <div class="deploy-log-head">
-        <h2 id="deploy-log-title">Log{{ pickedNode() ? ` · ${pickedNode().title}` : "" }}</h2>
-        <div class="row-actions">
-        <button type="button" class="btn ghost sm" :if="picked" @click="pick('')">Show all</button>
-        <button type="button" class="btn secondary sm" @click="copyLog">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-          Copy
-        </button>
-        </div>
-      </div>
-      <pre class="code-block" tabindex="0" aria-labelledby="deploy-log-title"><code>{{ shownLog() }}</code></pre>
-    </section>
   </div>
 </main>
+
+<!-- The details of a node and its part of the log, or the whole log -->
+<dialog id="deploy-dialog" class="modal-dialog wizard-dialog" aria-labelledby="deploy-dialog-title" @click="onDialogClick">
+  <div class="sheet-grab" aria-hidden="true" @pointerdown="onDialogDrag"><span class="sheet-handle"></span></div>
+  <div class="modal-head" @pointerdown="onDialogDrag">
+    <div class="modal-head-title">
+      <div>
+        <h2 id="deploy-dialog-title">{{ shownNode()?.title || "Log" }}</h2>
+        <div class="modal-head-sub">{{ shownNode()?.status || `Deploy #${deployId}` }}</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" aria-label="Close" @click="close()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="modal-body deploy-log" :if="deploy">
+    <div class="meta-grid" :if="shownNode()">
+      <div class="meta-item" :each="f in shownNode().facts" :key="f.label">
+        <div class="meta-label">{{ f.label }}</div>
+        <div class="meta-val">{{ f.value }}</div>
+      </div>
+    </div>
+    <h3 :if="shownNode()">Log</h3>
+    <pre class="code-block" tabindex="0" aria-label="Log"><code>{{ shownNode() ? nodeLog() : logText() }}</code></pre>
+  </div>
+  <div class="modal-foot">
+    <div class="row-actions">
+      <button type="button" class="btn ghost" @click="close()">Close</button>
+    </div>
+    <div class="row-actions">
+      <button type="button" class="btn secondary" :if="shownNode()" @click="show('log')">Whole log</button>
+      <button type="button" class="btn" :else @click="copyLog">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+        <span aria-live="polite">{{ copied || "Copy" }}</span>
+      </button>
+    </div>
+  </div>
+</dialog>
