@@ -347,14 +347,24 @@ pub(crate) async fn prepare_files<A: ArtifactSource>(
     if job.transforms.is_empty() {
         return Ok(raw_files);
     }
-    let transforms = job.transforms.clone();
+    let labels: Vec<_> = job.transforms.iter().map(|t| t.label()).collect();
+    job.log.transform("start", &labels.join(", "));
+    let (transforms, count) = (job.transforms.clone(), raw_files.len());
     let trigger = job.trigger.clone();
     let version = job.version.clone();
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         crate::transform::apply_with_context(raw_files, &transforms, &trigger, &version)
     })
     .await
-    .map_err(|e| format!("transform task failed: {e}"))?
+    .map_err(|e| format!("transform task failed: {e}"))
+    .flatten();
+    match &result {
+        Ok(files) => job
+            .log
+            .transform("done", &format!("from {count} files to {}", files.len())),
+        Err(e) => job.log.transform("fail", &format!("failed: {e}")),
+    }
+    result
 }
 
 /// Publishes the artifact's files to the bucket (see the module docs for the order).

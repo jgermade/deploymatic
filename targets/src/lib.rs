@@ -136,6 +136,8 @@ pub struct LogLine {
     /// Seconds since the Unix epoch.
     pub at: i64,
     pub stage: String,
+    /// `start`, `done` or `fail`; empty for a line that does not change the stage's state.
+    pub event: &'static str,
     pub message: String,
 }
 
@@ -147,10 +149,25 @@ impl JobLog {
         self.state().stage = stage.into();
     }
 
-    /// Adds a line, with the current time.
+    /// Adds a line to the current stage, with the current time.
     pub fn note(&self, message: impl AsRef<str>) {
+        self.event("", message);
+    }
+
+    /// Adds a line that says that the current stage starts (`start`), is done (`done`) or
+    /// failed (`fail`).
+    pub fn event(&self, event: &'static str, message: impl AsRef<str>) {
+        let stage = self.state().stage.clone();
+        self.push(stage, event, message.as_ref());
+    }
+
+    /// The same for the transforms, which run inside the stage of a target.
+    pub(crate) fn transform(&self, event: &'static str, message: &str) {
+        self.push("transform".to_owned(), event, message);
+    }
+
+    fn push(&self, stage: String, event: &'static str, message: &str) {
         let message = message
-            .as_ref()
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .take(Self::MAX_CHARS)
@@ -158,9 +175,12 @@ impl JobLog {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        let mut state = self.state();
-        let stage = state.stage.clone();
-        state.lines.push(LogLine { at, stage, message });
+        self.state().lines.push(LogLine {
+            at,
+            stage,
+            event,
+            message,
+        });
     }
 
     /// Takes out the lines noted since the last time.

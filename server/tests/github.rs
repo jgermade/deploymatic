@@ -1195,14 +1195,16 @@ async fn a_github_deployment_runs_every_step_and_is_marked_through_the_panel_app
             "deploymatic ",
             "deploy #1 of app to production, version v1.2.3",
         ),
-        ("fetch", "ghcr.io/owner/app:1.2.3 is sha256:b", "123"),
-        ("fetch", "ghcr.io/owner/web@sha256:f", " for frontend"),
-        ("verify", "ghcr.io/owner/app@sha256:b", by),
-        ("verify", "ghcr.io/owner/web@sha256:f", by),
-        ("main:script", "script starts", ""),
-        ("main:script", "script done after ", ""),
-        ("step:frontend", "webhook starts", ""),
-        ("step:frontend", "webhook done after ", ""),
+        ("fetch:0", "looking for ghcr.io/owner/app:1.2.3", ""),
+        ("fetch:0", "ghcr.io/owner/app:1.2.3 is sha256:b", "123"),
+        ("fetch:1", "looking for ghcr.io/owner/web for frontend", ""),
+        ("fetch:1", "ghcr.io/owner/web is sha256:f", "123"),
+        ("fetch:0", "ghcr.io/owner/app@sha256:b", by),
+        ("fetch:1", "ghcr.io/owner/web@sha256:f", by),
+        ("target:0", "script starts", ""),
+        ("target:0", "script done after ", ""),
+        ("target:1", "webhook starts", ""),
+        ("target:1", "webhook done after ", ""),
         ("finish", "succeeded", ""),
         (
             "finish",
@@ -1218,6 +1220,22 @@ async fn a_github_deployment_runs_every_step_and_is_marked_through_the_panel_app
             "{log:#?}"
         );
     }
+    let plan = server.app.store.plan(1).expect("plan").expect("recorded");
+    assert_eq!(
+        plan["fetches"],
+        json!([
+            { "image": "ghcr.io/owner/app", "tag": "1.2.3" },
+            { "image": "ghcr.io/owner/web", "tag": "1.2.3" },
+        ])
+    );
+    assert_eq!(
+        plan["targets"],
+        json!([
+            { "name": null, "type": "script", "fetch": 0, "transformed": false, "info": [] },
+            { "name": "frontend", "type": "webhook", "fetch": 1, "transformed": false, "info": [] },
+        ])
+    );
+    assert!(!plan.to_string().contains("hooks.example.com"), "{plan}");
     // It marks the deployment it was asked with; it does not create another.
     assert!(server.mock.created.lock().expect("lock").is_empty());
 }
@@ -1234,7 +1252,7 @@ async fn a_failed_step_fails_the_github_deployment() {
     assert_eq!(steps[0].succeeded, Some(false));
     assert_eq!(server.states(701), ["queued", "in_progress", "failure"]);
     let log = server.log(1).await;
-    let failed = ("step:frontend".to_owned(), format!("failed: {error}"));
+    let failed = ("target:1".to_owned(), format!("failed: {error}"));
     assert!(log.contains(&failed), "{log:#?}");
 }
 
@@ -1248,9 +1266,9 @@ async fn nothing_is_delivered_when_the_artifact_of_a_step_is_not_signed() {
     assert_eq!(server.app.store.steps(1).expect("steps")[0].succeeded, None);
     assert_eq!(server.states(702), ["queued", "in_progress", "failure"]);
     let log = server.log(1).await;
-    assert!(log.contains(&("verify".into(), format!("failed: {error}"))));
+    assert!(log.contains(&("fetch:1".into(), format!("failed: {error}"))));
     assert!(
-        !log.iter().any(|(stage, _)| stage.contains(':')),
+        !log.iter().any(|(stage, _)| stage.starts_with("target")),
         "{log:#?}"
     );
 }

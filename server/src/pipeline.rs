@@ -5,6 +5,7 @@ use std::sync::Arc;
 use deploymatic_artifact::{Digest, RegistryCredentials, Resolver, SignatureVerifier};
 use deploymatic_config::{CosignIdentity, Environment, NotificationEvent, Project, Target};
 use deploymatic_store::{LogLine, Status};
+use serde_json::json;
 
 use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter};
 use crate::notify::{DeployEvent, Notifier};
@@ -34,21 +35,31 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     let id = deploy.id;
     let log = JobLog::default();
     log.enter("trigger");
-    log.note(format!(
-        "deploymatic {}: deploy #{id} of {} to {}, version {}, requested by {} ({}{})",
-        crate::version::VERSION,
-        deploy.project,
-        deploy.environment,
-        deploy.version,
-        deploy.actor,
-        match deploy.trigger.kind.as_str() {
-            "" => "manual",
-            kind => kind,
-        },
-        deploy
-            .rollback_of
-            .map_or(String::new(), |source| format!(", repeats #{source}")),
-    ));
+    log.event(
+        "done",
+        format!(
+            "deploymatic {}: deploy #{id} of {} to {}, version {}, requested by {} ({}{})",
+            crate::version::VERSION,
+            deploy.project,
+            deploy.environment,
+            deploy.version,
+            deploy.actor,
+            match deploy.trigger.kind.as_str() {
+                "" => "manual",
+                kind => kind,
+            },
+            deploy
+                .rollback_of
+                .map_or(String::new(), |source| format!(", repeats #{source}")),
+        ),
+    );
+    if let Some(plan) = plan(&app, &deploy) {
+        // Only the panel uses it.
+        if let Err(e) = app.with_store(move |s| s.set_plan(id, &plan)).await {
+            tracing::error!(deploy = id, error = %e, "cannot record the deploy's plan");
+        }
+    }
+    flush(&app, id, &log).await;
     let gh_context = resolve_github_context(&app, &deploy);
     let github = match &gh_context {
         Some((repo, _)) => github_reporter(&app, id, repo).await,
@@ -156,7 +167,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     }
     // In the stage that failed.
     if let Some(e) = &error {
-        log.note(format!("failed: {e}"));
+        log.event("fail", format!("failed: {e}"));
     }
     log.enter("finish");
     log.note(if error.is_none() {
@@ -336,6 +347,7 @@ async fn flush<B: Backends>(app: &App<B>, id: i64, log: &JobLog) {
         .map(|line| LogLine {
             at: line.at,
             stage: line.stage,
+            event: line.event.to_owned(),
             message: line.message,
         })
         .collect();
@@ -358,35 +370,156 @@ fn kind(target: &Target) -> &'static str {
     }
 }
 
-/// Runs one target and notes how it went. `name` is `None` for the main one.
+/// The artifacts an environment delivers (image and tag, each once), and which one each of
+/// its targets takes: the main one, then the ones of its steps.
+fn artifacts(
+    project: &Project,
+    environment: &Environment,
+    version: &str,
+) -> (Vec<(String, String)>, Vec<usize>) {
+    let main = &project.artifact;
+    let mut found = vec![(main.image.clone(), image_tag(main.tag.as_deref(), version))];
+    let mut taken = vec![0];
+    for step in &environment.then {
+        taken.push(match &step.artifact {
+            None => 0,
+            Some(own) => {
+                let tag = own.tag.as_ref().or(main.tag.as_ref());
+                let artifact = (
+                    own.image.clone(),
+                    image_tag(tag.map(String::as_str), version),
+                );
+                let known = found.iter().position(|a| *a == artifact);
+                known.unwrap_or_else(|| {
+                    found.push(artifact);
+                    found.len() - 1
+                })
+            }
+        });
+    }
+    (found, taken)
+}
+
+/// What the deploy is made of, for the panel to draw: its trigger, artifacts, transforms and
+/// targets, and what goes where. Whoever can see the deploy reads it: no addresses of
+/// webhooks or hosts.
+fn plan<B: Backends>(app: &App<B>, deploy: &Accepted) -> Option<serde_json::Value> {
+    let config = app.config();
+    let project = config.projects.get(deploy.project.as_str())?;
+    let environment = project.environments.get(deploy.environment.as_str())?;
+    let (found, taken) = artifacts(project, environment, &deploy.version);
+    let transforms: Vec<_> = app
+        .transforms_for(&deploy.project)
+        .iter()
+        .map(deploymatic_targets::TransformStep::label)
+        .collect();
+    let trigger = &deploy.trigger;
+    let steps = environment.then.iter();
+    let targets: Vec<_> = std::iter::once((None, &environment.target, false))
+        .chain(steps.map(|s| (Some(s.name.as_str()), &s.target, s.artifact.is_some())))
+        .zip(taken)
+        .map(|((name, target, own_artifact), artifact)| {
+            // Only what delivers files transforms them, and only the project's artifact.
+            let files = matches!(target, Target::S3 { .. } | Target::CloudflarePages { .. });
+            json!({
+                "name": name,
+                "type": kind(target),
+                "fetch": artifact,
+                "transformed": files && !own_artifact && !transforms.is_empty(),
+                "info": info(target),
+            })
+        })
+        .collect();
+    let fetches: Vec<_> = found
+        .iter()
+        .map(|(image, tag)| json!({ "image": image, "tag": tag }))
+        .collect();
+    Some(json!({
+        "trigger": {
+            "type": trigger.kind,
+            "actor": deploy.actor,
+            "repo": trigger.repo,
+            "branch": trigger.branch,
+            "tag": trigger.tag,
+            "sha": trigger.sha,
+            "repeats": deploy.rollback_of,
+        },
+        "fetches": fetches,
+        "transforms": transforms,
+        "targets": targets,
+    }))
+}
+
+/// Where a target delivers, as pairs of a name and a value.
+fn info(target: &Target) -> Vec<(&'static str, String)> {
+    match target {
+        Target::Helm {
+            release,
+            namespace,
+            chart,
+            ..
+        } => vec![
+            ("Release", release.clone()),
+            ("Namespace", namespace.clone()),
+            ("Chart", chart.clone()),
+        ],
+        Target::Kubernetes {
+            namespace,
+            workload,
+            container,
+            ..
+        } => vec![
+            ("Workload", workload.clone()),
+            ("Namespace", namespace.clone()),
+            ("Container", container.clone()),
+        ],
+        Target::CloudflarePages {
+            project, branch, ..
+        } => vec![
+            ("Project", project.clone()),
+            (
+                "Branch",
+                branch.clone().unwrap_or_else(|| "production".into()),
+            ),
+        ],
+        Target::S3 { bucket, prefix, .. } => {
+            let mut info = vec![("Bucket", bucket.clone())];
+            info.extend(prefix.clone().map(|p| ("Prefix", p)));
+            info
+        }
+        Target::Ssh { .. }
+        | Target::Compose { .. }
+        | Target::Script { .. }
+        | Target::Webhook { .. } => Vec::new(),
+    }
+}
+
+/// Runs one target and notes how it went. `position` is 0 for the main one.
 async fn deliver<B: Backends>(
     app: &App<B>,
-    name: Option<&str>,
+    position: usize,
     target: &Target,
     job: &Job,
 ) -> Result<(), String> {
     let kind = kind(target);
-    job.log.enter(match name {
-        None => format!("main:{kind}"),
-        Some(name) => format!("step:{name}"),
-    });
-    job.log.note(match job.transforms.len() {
-        0 => format!("{kind} starts"),
-        n => format!("{kind} starts, with {n} transforms of the files"),
-    });
+    job.log.enter(format!("target:{position}"));
+    job.log.event("start", format!("{kind} starts"));
     flush(app, job.deploy_id, &job.log).await;
     let started = std::time::Instant::now();
     let result = app.runner.run(target, job).await;
     let secs = started.elapsed().as_secs();
-    let end = if result.is_ok() { "done" } else { "failed" };
-    job.log.note(format!("{kind} {end} after {secs} s"));
+    let (event, end) = match &result {
+        Ok(()) => ("done", "done"),
+        Err(_) => ("fail", "failed"),
+    };
+    job.log.event(event, format!("{kind} {end} after {secs} s"));
     flush(app, job.deploy_id, &job.log).await;
     result
 }
 
 async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> Result<(), String> {
     let id = deploy.id;
-    log.enter("fetch");
+    log.enter("fetch:0");
     let config = app.config();
     let project = config
         .projects
@@ -398,7 +531,9 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> 
         .ok_or("environment disappeared from configuration")?;
     let image = &project.artifact.image;
     let tag = image_tag(project.artifact.tag.as_deref(), &deploy.version);
+    let (_, taken) = artifacts(project, environment, &deploy.version);
 
+    log.event("start", format!("looking for {image}:{tag}"));
     let digest = match &deploy.pinned_digest {
         Some(pinned) => {
             // Already claimed into `Status::Verifying`; digest is fixed and never re-resolved.
@@ -421,8 +556,8 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> 
             digest
         }
     };
-    let steps = resolve_steps(app, deploy, project, environment, &digest, log).await?;
-    log.enter("verify");
+    let steps = resolve_steps(app, deploy, project, environment, &digest, &taken, log).await?;
+    log.enter("fetch:0");
     flush(app, id, log).await;
     if deploy.pinned_digest.is_none() {
         set_status(app, id, Status::Verifying).await?;
@@ -433,19 +568,22 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> 
         .await
         .map_err(|e| e.to_string())?;
     let signed = |image: &str, digest: &Digest, by: &CosignIdentity| {
-        log.note(format!(
-            "{image}@{digest} signed by {} ({})",
-            by.identity, by.issuer
-        ));
+        log.event(
+            "done",
+            format!("{image}@{digest} signed by {} ({})", by.identity, by.issuer),
+        );
     };
     signed(image, &digest, &project.artifact.cosign);
     // Every artifact is checked before anything is delivered.
-    for step in &steps {
+    for (step, artifact) in steps.iter().zip(&taken[1..]) {
+        log.enter(format!("fetch:{artifact}"));
         app.signatures
             .verify(step.image, &step.digest, step.cosign, &deploy.registries)
             .await
             .map_err(|e| format!("step {}: {e}", step.name))?;
-        signed(step.image, &step.digest, step.cosign);
+        if step.own_artifact {
+            signed(step.image, &step.digest, step.cosign);
+        }
     }
 
     set_status(app, id, Status::Deploying).await?;
@@ -471,9 +609,9 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> 
         registries: deploy.registries.clone(),
         log: log.clone(),
     };
-    deliver(app, None, &environment.target, &job).await?;
+    deliver(app, 0, &environment.target, &job).await?;
 
-    for step in &steps {
+    for (position, step) in (1..).zip(&steps) {
         let job = Job {
             image: step.image.to_owned(),
             digest: step.digest.to_string(),
@@ -495,7 +633,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> 
             },
             ..job.clone()
         };
-        let result = deliver(app, Some(step.name), step.target, &job).await;
+        let result = deliver(app, position, step.target, &job).await;
         let (name, succeeded) = (step.name.to_owned(), result.is_ok());
         if let Err(e) = app
             .with_store(move |s| s.finish_step(id, &name, succeeded))
@@ -538,6 +676,7 @@ async fn resolve_steps<'a, B: Backends>(
     project: &'a Project,
     environment: &'a Environment,
     main_digest: &Digest,
+    taken: &[usize],
     log: &JobLog,
 ) -> Result<Vec<ResolvedStep<'a>>, String> {
     if environment.then.is_empty() {
@@ -551,7 +690,7 @@ async fn resolve_steps<'a, B: Backends>(
         None => Vec::new(),
     };
     let mut steps = Vec::with_capacity(environment.then.len());
-    for step in &environment.then {
+    for (step, artifact_id) in environment.then.iter().zip(&taken[1..]) {
         let name = step.name.as_str();
         let (image, digest, cosign) = match &step.artifact {
             None => (
@@ -560,6 +699,11 @@ async fn resolve_steps<'a, B: Backends>(
                 &project.artifact.cosign,
             ),
             Some(artifact) => {
+                log.enter(format!("fetch:{artifact_id}"));
+                log.event(
+                    "start",
+                    format!("looking for {} for {name}", artifact.image),
+                );
                 let digest = match recorded.iter().find(|r| r.name == name) {
                     Some(r) => Digest::parse(&r.digest),
                     None => {
@@ -571,7 +715,7 @@ async fn resolve_steps<'a, B: Backends>(
                     }
                 }
                 .map_err(|e| format!("step {name}: {e}"))?;
-                log.note(format!("{}@{digest} for {name}", artifact.image));
+                log.note(format!("{} is {digest}", artifact.image));
                 let cosign = artifact.cosign.as_ref().unwrap_or(&project.artifact.cosign);
                 (artifact.image.as_str(), digest, cosign)
             }

@@ -8,11 +8,12 @@
   let deploy = null;
   let steps = [];
   let log = [];
+  let plan = null;
   let canCancel = false;
   let canRollback = false;
   let errorMsg = "";
 
-  // One stage picked in the pipeline: the log shows only its lines.
+  // One node picked in the pipeline: the log shows only its lines.
   let picked = "";
   const pick = (id) => {
     picked = picked === id ? "" : id;
@@ -26,6 +27,8 @@
       deploy = data.deploy;
       steps = data.steps || [];
       log = data.log || [];
+      plan = data.plan || oldPlan();
+      view = graph();
       canCancel = Boolean(data.can_cancel);
       canRollback = Boolean(data.can_rollback);
     } catch (e) {
@@ -66,58 +69,148 @@
     return deploy.finished_at ? "not run" : "pending";
   };
 
-  const FIRST = { trigger: "Trigger", fetch: "Fetch", verify: "Verify" };
-  const STATES = { done: "Done", active: "Running", fail: "Failed", wait: "Pending", skip: "Not run" };
+  // A deploy older than the plan: what its steps say.
+  const oldPlan = () => {
+    const digests = [...new Set([deploy.digest, ...steps.map((st) => st.digest)])];
+    return {
+      trigger: { actor: deploy.subject },
+      fetches: digests.map(() => ({})),
+      transforms: [],
+      targets: [{ fetch: 0 }, ...steps.map((st) => ({ name: st.name, fetch: digests.indexOf(st.digest) }))],
+    };
+  };
+
+  const COLUMNS = ["Trigger", "Fetches", "Transforms", "Targets"];
+  const STATES = { done: "Done", active: "Running", fail: "Failed", wait: "Pending", skip: "Not run", stop: "Stopped" };
   const TARGETS = { helm: "Helm", cloudflare_pages: "Cloudflare Pages", ssh: "SSH", s3: "S3", kubernetes: "Kubernetes", compose: "Docker Compose", script: "Script", webhook: "Webhook" };
+  const TRIGGERS = { oidc: "CI job (OIDC)", custom_webhook: "Webhook", github_deployment: "GitHub deployment", github_release: "GitHub release", github_push: "GitHub push", manual: "Manual", rollback: "Rollback" };
 
   const shortTime = (secs) => (secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`);
+  const targetTitle = (t) => TARGETS[t.type] || t.name || "Main target";
 
-  // What each stage says about itself, in a few words.
-  const stageNote = (id) => {
-    if (id === "trigger") return deploy.subject || deploy.issuer;
-    if (id === "fetch") {
-      const n = 1 + new Set(steps.map((s) => s.digest).filter((d) => d !== deploy.digest)).size;
-      return deploy.digest ? `${n} artifact${n === 1 ? "" : "s"}` : "Digests";
-    }
-    if (id === "verify") return "Signatures";
-    const digest = id.startsWith("step:") ? steps.find((s) => `step:${s.name}` === id)?.digest : deploy.digest;
-    return digest ? fmt.shortDigest(digest) : "Target";
+  // The deploy's own status, for the deploys without a log.
+  const oldState = (id) => {
+    if (id === "trigger" || deploy.status === "succeeded") return "done";
+    if (deploy.status === "queued") return "wait";
+    if (deploy.status === "canceled") return "skip";
+    const step = id.startsWith("target:") ? steps[Number(id.slice(7)) - 1] : null;
+    if (step && step.succeeded !== null) return step.succeeded ? "done" : "fail";
+    return deploy.finished_at ? "stop" : "wait";
   };
 
-  // The stages of the deploy, in order, each with its state and how long it took. The log
-  // says where it is or stopped; a deploy older than the log only has its status.
-  const pipeline = () => {
-    const main = log.find((l) => l.stage.startsWith("main:"))?.stage || "main:";
-    const ids = ["trigger", "fetch", "verify", main, ...steps.map((s) => `step:${s.name}`)];
-    let at = Math.max(0, ...log.map((l) => ids.indexOf(l.stage)));
-    if (log.length === 0) {
-      const failed = steps.findIndex((s) => s.succeeded === false);
-      const inSteps = steps.some((s) => s.succeeded !== null);
-      at = failed >= 0 ? 4 + failed : inSteps ? 3 + steps.length : deploy.digest ? 3 : 1;
-    }
-    const state = (i) => {
-      const s = deploy.status;
-      if (s === "succeeded" || i === 0) return "done";
-      if (s === "queued") return "wait";
-      if (s === "canceled") return "skip";
-      if (i < at) return "done";
-      if (s === "failed") return i === at ? "fail" : "skip";
-      return i === Math.max(at, 1) ? "active" : "wait";
-    };
-    return ids.map((id, i) => {
-      const from = log.find((l) => l.stage === id)?.at;
-      const to = log.find((l) => l.stage === ids[i + 1] || l.stage === "finish")?.at;
-      const [kind, name] = id.split(/:(.*)/s);
-      return {
+  // The log marks when each part starts and how it ends.
+  const stageState = (id) => {
+    if (log.length === 0) return oldState(id);
+    const last = log.filter((l) => l.stage === id && l.event).pop()?.event;
+    if (last === "done" || last === "fail") return last;
+    if (last === "start") return deploy.finished_at ? "stop" : "active";
+    return deploy.finished_at ? "skip" : "wait";
+  };
+
+  const stageTimes = (id) => {
+    const lines = log.filter((l) => l.stage === id);
+    const from = lines.find((l) => l.event === "start")?.at;
+    const to = lines.filter((l) => l.event === "done" || l.event === "fail").pop()?.at;
+    return { from, to };
+  };
+
+  const digestOf = (fetch) => {
+    if (fetch === 0) return deploy.digest;
+    const at = plan.targets.findIndex((t) => t.fetch === fetch);
+    return steps[at - 1]?.digest || null;
+  };
+
+  const facts = (rows) => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value: String(value) }));
+
+  // The parts of the deploy as nodes in the editor's four columns. Each target has a row of
+  // its own; an artifact is on the row of its first target, and forks to the others.
+  const graph = () => {
+    const nodes = [];
+    const links = [];
+    const add = (id, col, row, title, note, rows) => {
+      const { from, to } = stageTimes(id);
+      const state = stageState(id);
+      const took = from && to ? shortTime(to - from) : "";
+      const node = {
         id,
-        title: FIRST[id] || (kind === "main" ? TARGETS[name] || name || "Delivery" : name),
-        note: stageNote(id),
-        state: state(i),
-        // The first one only waits for its turn.
-        time: i > 0 && from && to ? shortTime(to - from) : "",
+        col,
+        row,
+        title,
+        note,
+        state,
+        status: `${STATES[state]}${took ? ` · ${took}` : ""}`,
+        facts: facts([...rows, ["Started", from && fmt.fmtTime(from)], ["Took", took]]),
       };
+      nodes.push(node);
+      return node;
+    };
+    const link = (from, to) => links.push({ id: `${from.id}>${to.id}`, from, to });
+
+    const tr = plan.trigger;
+    const trigger = add("trigger", 0, 0, TRIGGERS[tr.type] || "Trigger", tr.repo || tr.actor || "", [
+      ["Requested by", tr.actor],
+      ["Issuer", deploy.issuer],
+      ["Repository", tr.repo],
+      ["Branch", tr.branch],
+      ["Tag", tr.tag],
+      ["Commit", tr.sha],
+      ["Repeats", tr.repeats && `Deploy #${tr.repeats}`],
+      ["Requested at", fmt.fmtTime(deploy.requested_at)],
+    ]);
+
+    let row = 0;
+    const fetches = plan.fetches.map((f, i) => {
+      const mine = plan.targets.filter((t) => t.fetch === i);
+      const digest = digestOf(i);
+      const node = add(
+        `fetch:${i}`,
+        1,
+        row,
+        f.image ? f.image.split("/").pop() : `Artifact ${i + 1}`,
+        f.tag || fmt.shortDigest(digest),
+        [["Artifact", f.image], ["Tag", f.tag], ["Digest", digest], ["Goes to", mine.map(targetTitle).join(", ")]],
+      );
+      link(trigger, node);
+      mine.forEach((t, n) => (t.row = row + n));
+      row += Math.max(1, mine.length);
+      return node;
     });
+
+    const first = plan.targets.find((t) => t.transformed);
+    const names = plan.transforms;
+    let transform = null;
+    if (first) {
+      const title = names.length === 1 ? names[0] : `${names.length} transforms`;
+      transform = add("transform", 2, first.row, title, names.length === 1 ? "" : names.join(", "), names.map((n, i) => [`Step ${i + 1}`, n]));
+      link(fetches[first.fetch], transform);
+    }
+
+    plan.targets.forEach((t, i) => {
+      const before = i > 0 ? targetTitle(plan.targets[i - 1]) : "";
+      const info = t.info || [];
+      const node = add(`target:${i}`, 3, t.row, targetTitle(t), t.name || info[0]?.[1] || "", [
+        ["Name", t.name],
+        ...info,
+        ["Delivers", digestOf(t.fetch)],
+        ["Runs after", before],
+      ]);
+      if (node.state === "wait" && before) node.status = `After ${before}`;
+      link(t.transformed ? transform : fetches[t.fetch], node);
+    });
+
+    // In a box of 380 × 100: columns of 80 and gaps of 20. Links bend in the gap after the
+    // node they leave, and go on straight along the row of the one they reach.
+    const y = (node) => (100 * (node.row + 0.5)) / row;
+    for (const l of links) {
+      const x = l.from.col * 100 + 80;
+      l.d = `M${x} ${y(l.from)}C${x + 10} ${y(l.from)} ${x + 10} ${y(l.to)} ${x + 20} ${y(l.to)}H${l.to.col * 100}`;
+    }
+    return { nodes, links, rows: row };
   };
+
+  let view = { nodes: [], links: [], rows: 1 };
+  const inColumn = (col) => view.nodes.filter((n) => n.col === col);
+  const pickedNode = () => view.nodes.find((n) => n.id === picked) || null;
 
   // While it runs, the page follows it.
   let timer = null;
@@ -154,7 +247,7 @@
   };
 
   const shownLog = () =>
-    picked ? logLines(log.filter((l) => l.stage === picked)) || "Nothing noted in this stage." : logText();
+    picked ? logLines(log.filter((l) => l.stage === picked)) || "Nothing noted here." : logText();
 
   await follow();
 </script>
@@ -187,27 +280,51 @@
       </div>
     </div>
 
-    <ol class="pipeline" aria-label="Stages">
-      <li :each="st in pipeline()" :key="st.id" :class="`pipe-stage ${st.state}`">
-        <button type="button" class="pipe-node" :aria-pressed="picked === st.id ? 'true' : 'false'" @click="pick(st.id)">
+    <div class="pipeline" role="group" aria-label="Pipeline" :style="`--rows: ${view.rows}`">
+      <svg class="pipe-links" viewBox="0 0 380 100" preserveAspectRatio="none" aria-hidden="true">
+        <path :each="l in view.links" :key="l.id" :class="`pipe-link ${l.to.state}`" :d="l.d"></path>
+      </svg>
+      <div class="pipe-column" :each="name, col in COLUMNS" :key="name">
+        <h2 class="pipe-heading" :style="`--col: ${col * 2 + 1}`">{{ name }}</h2>
+        <p class="pipe-none" :if="inColumn(col).length === 0" :style="`--col: ${col * 2 + 1}`">None</p>
+        <button
+          :each="n in inColumn(col)"
+          :key="n.id"
+          type="button"
+          :class="`pipe-node ${n.state}`"
+          :style="`--col: ${col * 2 + 1}; --row: ${n.row + 2}`"
+          :aria-pressed="picked === n.id ? 'true' : 'false'"
+          @click="pick(n.id)"
+        >
           <span class="pipe-icon" aria-hidden="true">
-            <svg :if="st.state === 'done'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
-            <svg :elseif="st.state === 'fail'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M17 7 7 17M7 7l10 10"/></svg>
-            <svg :elseif="st.state === 'active'" class="pipe-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 4a8 8 0 1 1-8 8"/></svg>
-            <svg :elseif="st.state === 'skip'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M7 12h10"/></svg>
+            <svg :if="n.state === 'done'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            <svg :elseif="n.state === 'fail'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M17 7 7 17M7 7l10 10"/></svg>
+            <svg :elseif="n.state === 'active'" class="pipe-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 4a8 8 0 1 1-8 8"/></svg>
+            <svg :elseif="n.state !== 'wait'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M7 12h10"/></svg>
           </span>
-          <span class="pipe-title">{{ st.title }}</span>
-          <span class="pipe-note" :title="st.note">{{ st.note }}</span>
-          <span class="pipe-state">{{ STATES[st.state] }}{{ st.time ? ` · ${st.time}` : "" }}</span>
+          <span class="pipe-title" :title="n.title">{{ n.title }}</span>
+          <span class="pipe-note" :title="n.note">{{ n.note }}</span>
+          <span class="pipe-state">{{ n.status }}</span>
         </button>
-      </li>
-    </ol>
+      </div>
+    </div>
+
+    <section class="pipe-details" :if="pickedNode()" aria-labelledby="pipe-details-title">
+      <h2 id="pipe-details-title">{{ pickedNode().title }} <span class="muted">{{ pickedNode().status }}</span></h2>
+      <div class="meta-grid">
+        <div class="meta-item" :each="f in pickedNode().facts" :key="f.label">
+          <div class="meta-label">{{ f.label }}</div>
+          <div class="meta-val">{{ f.value }}</div>
+        </div>
+      </div>
+    </section>
+    <p class="muted pipe-hint" :else>Pick a part of the deploy to see its details.</p>
 
     <div class="diag-box" :if="deploy.error">{{ deploy.error }}</div>
 
     <section class="deploy-log" aria-labelledby="deploy-log-title">
       <div class="deploy-log-head">
-        <h2 id="deploy-log-title">Log{{ picked ? ` · ${pipeline().find((st) => st.id === picked)?.title || ""}` : "" }}</h2>
+        <h2 id="deploy-log-title">Log{{ pickedNode() ? ` · ${pickedNode().title}` : "" }}</h2>
         <div class="row-actions">
         <button type="button" class="btn ghost sm" :if="picked" @click="pick('')">Show all</button>
         <button type="button" class="btn secondary sm" @click="copyLog">

@@ -555,6 +555,9 @@ async fn sync_applies_subdir_rename_and_js_transforms_with_trigger_context_befor
     )
     .await
     .expect("s3 sync with transforms");
+    let log = j.log.take();
+    let events: Vec<_> = log.iter().map(|l| (l.stage.as_str(), l.event)).collect();
+    assert_eq!(events, [("transform", "start"), ("transform", "done")]);
 
     assert_eq!(report.uploaded, vec!["config.json", "index.html"]);
     let bodies = store.bodies.lock().expect("lock");
