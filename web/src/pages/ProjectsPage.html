@@ -180,8 +180,9 @@
   let newTransformFile = "";
   let newTransformDest = "";
   let newTransformTo = "";
-  let newTransformScript =
+  const DEFAULT_SCRIPT =
     '(files, ctx) => files.map((f) =>\n  f.path === "config.json"\n    ? { path: f.path, text: JSON.stringify({ version: ctx.version, branch: ctx.branch, sha: ctx.short_sha }) }\n    : f\n)';
+  let newTransformScript = DEFAULT_SCRIPT;
   let newTransformTimeoutMs = "2000";
 
   // 04 // Deliveries
@@ -341,13 +342,96 @@
   const FETCH_SOURCES = { oci: "OCI registry", github_release: "GitHub Release", https: "HTTPS archive" };
   const TRANSFORM_TYPES = { extract_tar: "Extract tar", extract_zip: "Extract zip", subdir: "Subdirectory", strip_prefix: "Strip prefix", rename: "Rename", js: "JavaScript" };
 
+  // The trigger, fetch or transform being edited in its add form, as { stage, idx };
+  // targets have their own (editDelivIdx). What the form held is of no use to a new one.
+  let edited = null;
+  const isEditing = (stage) => edited?.stage === stage;
+  const startNew = () => {
+    if (edited) RESET_STAGE[edited.stage]();
+    edited = null;
+  };
+  const startEdit = (stage, idx) => {
+    startNew();
+    RESET_STAGE[stage]();
+    edited = { stage, idx };
+  };
+  // The list with `entry` in the place of the one being edited, or at the end.
+  const putEntry = (stage, list, entry) =>
+    isEditing(stage) ? list.map((x, i) => (i === edited.idx ? entry : x)) : [...list, entry];
+
+  const editTrigger = (idx) => {
+    const t = triggers[idx];
+    startEdit("triggers", idx);
+    const kind = t.kind || "manual";
+    selectTrigProvider(
+      kind.startsWith("github_") ? "github" : kind.startsWith("gitlab_") ? "gitlab" : kind === "manual" ? "manual" : "custom",
+    );
+    newTrigKind = kind;
+    newTrigIssuer = t.issuer || newTrigIssuer;
+    newTrigSub = t.sub || "";
+    newTrigWorkflow = t.claims?.job_workflow_ref || "";
+    newTrigRepo = t.github_repo || "";
+    newTrigGitlabProject = t.gitlab_project || "";
+    newTrigBranch = t.branch || "main";
+    newTrigCreators = (t.creators || []).join(", ");
+    newTrigRefPattern = t.ref_pattern || newTrigRefPattern;
+    // Triggers saved before roles existed mean admins and owners.
+    newTrigMinRole = t.min_role || "admin";
+    if (kind === "github_branch") loadBranches(newTrigRepo);
+    if (kind === "gitlab_branch") loadGitlabBranches(newTrigGitlabProject);
+    markClean("triggers");
+    openAdd();
+  };
+
+  const editFetch = (idx) => {
+    const f = fetches[idx];
+    startEdit("fetches", idx);
+    newFetchSource = f.source || "oci";
+    newFetchRef = f.image || f.url || "";
+    newFetchTag = f.tag || "";
+    newFetchPattern = f.version_pattern || newFetchPattern;
+    newFetchCosignId = f.cosign?.identity || "";
+    newFetchCosignIssuer = f.cosign ? f.cosign.issuer || "" : newFetchCosignIssuer;
+    newFetchAuthSecret = f.auth_secret || "";
+    newFetchAssetWait = f.asset_wait_secs ? String(Math.round(f.asset_wait_secs / 60)) : "";
+    const assets = f.assets?.length ? f.assets : f.asset ? [f.asset] : [""];
+    fetchAssetText.clear();
+    newFetchAssets = assets.map((name) => {
+      fetchAssetText.set(fetchAssetSeq, name);
+      return fetchAssetSeq++;
+    });
+    newFetchHeaders = (f.headers || []).map((h) => {
+      fetchHeaderText.set(fetchHeaderSeq, { name: h.name, value: h.value || "" });
+      return { id: fetchHeaderSeq++, mode: h.secret ? "secret" : "text", secret: h.secret || "" };
+    });
+    markClean("fetches");
+    openAdd();
+  };
+
+  const editTransform = (idx) => {
+    const t = transforms[idx];
+    startEdit("transforms", idx);
+    newTransformType = t.type;
+    newTransformPath = t.path || t.prefix || t.from || "dist";
+    newTransformTo = t.to || "";
+    newTransformStrip = String(t.strip_components || 0);
+    newTransformFile = t.file || "";
+    newTransformDest = t.dest || "";
+    newTransformScript = t.script || DEFAULT_SCRIPT;
+    newTransformTimeoutMs = String(t.timeout_ms || 2000);
+    markClean("transforms");
+    openAdd();
+  };
+
   const openFetchCard = (source) => {
+    startNew();
     newFetchSource = source;
     markClean("fetches");
     openAdd();
   };
 
   const openTransformCard = (type) => {
+    startNew();
     newTransformType = type;
     markClean("transforms");
     openAdd();
@@ -403,7 +487,7 @@
         `/api/admin/integrations/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
       );
       ghBranches = data.branches || [];
-      if (ghBranches.length > 0 && !ghBranches.includes(newTrigBranch)) {
+      if (ghBranches.length > 0 && !ghBranches.includes(newTrigBranch) && !isEditing("triggers")) {
         newTrigBranch = ghBranches[0];
       }
     } catch {
@@ -424,7 +508,7 @@
         `/api/admin/integrations/gitlab/branches?project=${encodeURIComponent(projectPath)}`,
       );
       glBranches = data.branches || [];
-      if (glBranches.length > 0 && !glBranches.includes(newTrigBranch)) {
+      if (glBranches.length > 0 && !glBranches.includes(newTrigBranch) && !isEditing("triggers")) {
         newTrigBranch = glBranches[0];
       }
     } catch {
@@ -828,10 +912,8 @@
     }
   };
 
-  const resetDraftFields = () => {
-    clearDrafts();
+  const resetTriggerFields = () => {
     setPattern("trig", "ok");
-    setPattern("fetch", "ok");
     newTrigProvider = "github";
     newTrigKind = "github_release";
     newTrigIssuer = "github";
@@ -846,7 +928,10 @@
     if (ghConnected && ghRepos.length > 0) {
       loadBranches(newTrigRepo);
     }
+  };
 
+  const resetFetchFields = () => {
+    setPattern("fetch", "ok");
     newFetchSource = "oci";
     newFetchAssetWait = "";
     newFetchAuthSecret = "";
@@ -859,13 +944,25 @@
     newFetchPattern = "^v\\d+\\.\\d+\\.\\d+$";
     newFetchCosignId = "";
     newFetchCosignIssuer = "https://token.actions.githubusercontent.com";
+  };
 
+  const resetTransformFields = () => {
     newTransformType = "extract_tar";
     newTransformPath = "dist";
     newTransformStrip = "1";
     newTransformFile = "";
     newTransformDest = "";
     newTransformTo = "";
+    newTransformScript = DEFAULT_SCRIPT;
+    newTransformTimeoutMs = "2000";
+  };
+
+  const RESET_STAGE = { triggers: resetTriggerFields, fetches: resetFetchFields, transforms: resetTransformFields };
+
+  const resetDraftFields = () => {
+    clearDrafts();
+    edited = null;
+    for (const reset of Object.values(RESET_STAGE)) reset();
 
     newDelivEnv = primaryEnv();
     newDelivTarget = "";
@@ -1096,6 +1193,7 @@
   };
 
   const openTrigger = (provider) => {
+    startNew();
     selectTrigProvider(provider);
     markClean("triggers");
     openAdd();
@@ -1112,12 +1210,16 @@
     if (await ADDERS[activeTab]()) closeAdd();
   };
 
+  const discardText = () =>
+    isEditing(activeTab) || (activeTab === "deliveries" && editDelivIdx >= 0)
+      ? { title: `Discard the changes to this ${STAGE_NOUN[activeTab]}?`, body: "It stays as it was." }
+      : { title: `Discard this ${STAGE_NOUN[activeTab]}?`, body: "What you typed has not been added to the deploy." };
+
   // Closing with typed but unadded values asks before dropping them.
   const cancelAdd = async () => {
     if (dirty[activeTab]) {
       const ok = await confirmAction({
-        title: `Discard this ${STAGE_NOUN[activeTab]}?`,
-        body: "What you typed has not been added to the deploy.",
+        ...discardText(),
         confirmLabel: "Discard",
       });
       if (!ok) return;
@@ -1160,8 +1262,7 @@
     if (addOpen) {
       if (dirty[activeTab]) {
         const ok = await confirmAction({
-          title: `Discard this ${STAGE_NOUN[activeTab]}?`,
-          body: "What you typed has not been added to the deploy.",
+          ...discardText(),
           confirmLabel: "Discard",
         });
         if (!ok) return;
@@ -1319,28 +1420,29 @@
           : newTrigKind === "gitlab_oidc"
             ? "gitlab"
             : newTrigIssuer.trim() || "oidc";
-      const claims = {};
+      const before = isEditing("triggers") ? triggers[edited.idx] : {};
+      // Claims the form does not show stay as they are.
+      const { job_workflow_ref: _, repository_id: savedId, ...claims } = before.claims || {};
       if (newTrigKind === "github_oidc") {
         if (newTrigWorkflow.trim()) claims.job_workflow_ref = fullWorkflow();
         // The subject only has the repository's name, which another one could take later.
         const id = ghRepos.find((r) => r.full_name === newTrigRepo.trim())?.id;
         if (id) claims.repository_id = String(id);
+        // The repository may not be listed now (App disconnected), and still be the same.
+        else if (savedId && before.github_repo === newTrigRepo.trim()) claims.repository_id = savedId;
         if (claims.job_workflow_ref && !WORKFLOW_RE.test(claims.job_workflow_ref)) {
           notify("err", "Workflow: write its file name (deploy.yml) or owner/repo/.github/workflows/file.yml@refs/heads/main.");
           return false;
         }
       }
-      triggers = [
-        ...triggers,
-        {
-          kind: newTrigKind,
-          provider: newTrigProvider,
-          issuer,
-          sub: newTrigSub.trim(),
-          ...(Object.keys(claims).length > 0 ? { claims } : {}),
-          github_repo: newTrigKind === "github_oidc" ? newTrigRepo.trim() : undefined,
-        },
-      ];
+      triggers = putEntry("triggers", triggers, {
+        kind: newTrigKind,
+        provider: newTrigProvider,
+        issuer,
+        sub: newTrigSub.trim(),
+        ...(Object.keys(claims).length > 0 ? { claims } : {}),
+        github_repo: newTrigKind === "github_oidc" ? newTrigRepo.trim() : undefined,
+      });
     } else if (
       newTrigKind === "github_release" ||
       newTrigKind === "github_tag" ||
@@ -1368,7 +1470,7 @@
       } else {
         entry.ref_pattern = newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$";
       }
-      triggers = [...triggers, entry];
+      triggers = putEntry("triggers", triggers, entry);
     } else if (
       newTrigKind === "gitlab_release" ||
       newTrigKind === "gitlab_tag" ||
@@ -1390,27 +1492,21 @@
       } else {
         entry.ref_pattern = newTrigRefPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$";
       }
-      triggers = [...triggers, entry];
+      triggers = putEntry("triggers", triggers, entry);
     } else if (newTrigKind === "custom_webhook") {
       const slug = effectiveSlug();
       const env = primaryEnv();
-      triggers = [
-        ...triggers,
-        {
-          kind: "custom_webhook",
-          provider: "custom",
-          endpoint: `/v1/webhooks/custom/${slug}/${env}`,
-        },
-      ];
+      triggers = putEntry("triggers", triggers, {
+        kind: "custom_webhook",
+        provider: "custom",
+        endpoint: `/v1/webhooks/custom/${slug}/${env}`,
+      });
     } else {
-      triggers = [
-        ...triggers,
-        {
-          kind: "manual",
-          provider: "manual",
-          min_role: DISPATCH_ROLES[newTrigMinRole] ? newTrigMinRole : "admin",
-        },
-      ];
+      triggers = putEntry("triggers", triggers, {
+        kind: "manual",
+        provider: "manual",
+        min_role: DISPATCH_ROLES[newTrigMinRole] ? newTrigMinRole : "admin",
+      });
     }
     markClean("triggers");
     return true;
@@ -1510,32 +1606,35 @@
       notify("err", `Image tag must contain ${VERSION} or ${VERSION_NUMBER}, with letters, digits, '.', '_' or '-' around it.`);
       return false;
     }
-    if (fetches.some((f) => f.source === newFetchSource && f.image === newFetchRef.trim())) {
+    if (fetches.some((f, i) => !(isEditing("fetches") && i === edited.idx) && f.source === newFetchSource && f.image === newFetchRef.trim())) {
       notify("err", `${newFetchRef.trim()} is already in the list.`);
       return false;
     }
-    fetches = [
-      ...fetches,
-      {
-        source: newFetchSource,
-        image: newFetchRef.trim(),
-        ...(tag ? { tag } : {}),
-        ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
-        ...(headers.length > 0 ? { headers } : {}),
-        ...(assets.length > 0 ? { assets } : {}),
-        ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
-          ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
-          : {}),
-        version_pattern: newFetchPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
-        cosign:
-          newFetchSource === "oci"
-            ? {
-                identity: newFetchCosignId.trim(),
-                issuer: newFetchCosignIssuer.trim(),
-              }
-            : null,
-      },
-    ];
+    const entry = {
+      source: newFetchSource,
+      image: newFetchRef.trim(),
+      ...(tag ? { tag } : {}),
+      ...(newFetchSource === "https" && newFetchAuthSecret ? { auth_secret: newFetchAuthSecret } : {}),
+      ...(headers.length > 0 ? { headers } : {}),
+      ...(assets.length > 0 ? { assets } : {}),
+      ...(newFetchSource === "github_release" && Number(newFetchAssetWait) > 0
+        ? { asset_wait_secs: Math.min(30, Math.round(Number(newFetchAssetWait))) * 60 }
+        : {}),
+      version_pattern: newFetchPattern.trim() || "^v\\d+\\.\\d+\\.\\d+$",
+      cosign:
+        newFetchSource === "oci"
+          ? {
+              identity: newFetchCosignId.trim(),
+              issuer: newFetchCosignIssuer.trim(),
+            }
+          : null,
+    };
+    if (isEditing("fetches")) {
+      // Targets name the image they deliver.
+      const old = fetches[edited.idx].image;
+      deliveries = deliveries.map((d) => (d.artifact && d.artifact === old ? { ...d, artifact: entry.image } : d));
+    }
+    fetches = putEntry("fetches", fetches, entry);
     markClean("fetches");
     return true;
   };
@@ -1560,53 +1659,39 @@
     const hdrs = (f.headers || []).length > 0
       ? ` · headers ${f.headers.map((h) => (h.secret ? `${h.name} (secret ${h.secret})` : h.name)).join(", ")}`
       : "";
-    return `${ref}${tag}${files}${pat}${wait}${token}${hdrs}`;
+    const signer = f.cosign?.identity ? ` · signed by ${f.cosign.identity.replace(/^https:\/\//, "")}` : "";
+    return `${ref}${tag}${files}${pat}${signer}${wait}${token}${hdrs}`;
   };
 
   // --- Stage 03: Transforms --------------------------------------------------
   const addTransform = () => {
     if (newTransformType === "extract_tar" || newTransformType === "extract_zip") {
-      transforms = [
-        ...transforms,
-        {
-          type: newTransformType,
-          strip_components: Number(newTransformStrip) || 0,
-          ...(newTransformFile.trim() ? { file: newTransformFile.trim() } : {}),
-          ...(newTransformDest.trim() ? { dest: newTransformDest.trim().replace(/\/+$/, "") } : {}),
-        },
-      ];
+      transforms = putEntry("transforms", transforms, {
+        type: newTransformType,
+        strip_components: Number(newTransformStrip) || 0,
+        ...(newTransformFile.trim() ? { file: newTransformFile.trim() } : {}),
+        ...(newTransformDest.trim() ? { dest: newTransformDest.trim().replace(/\/+$/, "") } : {}),
+      });
     } else if (newTransformType === "subdir") {
-      transforms = [
-        ...transforms,
-        { type: "subdir", path: newTransformPath.trim() || "dist" },
-      ];
+      transforms = putEntry("transforms", transforms, { type: "subdir", path: newTransformPath.trim() || "dist" });
     } else if (newTransformType === "strip_prefix") {
-      transforms = [
-        ...transforms,
-        { type: "strip_prefix", prefix: newTransformPath.trim() || "dist" },
-      ];
+      transforms = putEntry("transforms", transforms, { type: "strip_prefix", prefix: newTransformPath.trim() || "dist" });
     } else if (newTransformType === "rename") {
       if (!newTransformPath.trim() || !newTransformTo.trim()) {
         notify("err", "Both source and destination paths are required for rename.");
         return false;
       }
-      transforms = [
-        ...transforms,
-        { type: "rename", from: newTransformPath.trim(), to: newTransformTo.trim() },
-      ];
+      transforms = putEntry("transforms", transforms, { type: "rename", from: newTransformPath.trim(), to: newTransformTo.trim() });
     } else if (newTransformType === "js") {
       if (!newTransformScript.trim()) {
         notify("err", "JS transform script is required.");
         return false;
       }
-      transforms = [
-        ...transforms,
-        {
-          type: "js",
-          script: newTransformScript.trim(),
-          timeout_ms: Number(newTransformTimeoutMs) || 2000,
-        },
-      ];
+      transforms = putEntry("transforms", transforms, {
+        type: "js",
+        script: newTransformScript.trim(),
+        timeout_ms: Number(newTransformTimeoutMs) || 2000,
+      });
     }
     markClean("transforms");
     return true;
@@ -2306,7 +2391,10 @@
                 <div class="stage-item-title">{{ triggerLabel(t) }}</div>
                 <div class="stage-item-sub">{{ triggerDetail(t) }}</div>
               </div>
-              <button type="button" class="btn danger sm" @click="removeTrigger(idx)">Remove</button>
+              <div class="row-actions">
+                <button type="button" class="btn secondary sm" @click="editTrigger(idx)">Edit</button>
+                <button type="button" class="btn danger sm" @click="removeTrigger(idx)">Remove</button>
+              </div>
             </div>
           </div>
           <p class="muted" :if="triggers.length === 0">No triggers attached yet. Add at least one trigger below.</p>
@@ -2396,7 +2484,10 @@
                 <div class="stage-item-title">{{ fetchTitle(f) }}</div>
                 <div class="stage-item-sub">{{ fetchDetail(f) }}</div>
               </div>
-              <button type="button" class="btn danger sm" @click="removeFetch(idx)">Remove</button>
+              <div class="row-actions">
+                <button type="button" class="btn secondary sm" @click="editFetch(idx)">Edit</button>
+                <button type="button" class="btn danger sm" @click="removeFetch(idx)">Remove</button>
+              </div>
             </div>
           </div>
           <p class="muted" :if="fetches.length === 0">No fetch sources configured yet.</p>
@@ -2438,6 +2529,7 @@
               </div>
               <div class="row-actions">
                 <button type="button" class="btn secondary sm" :if="idx > 0" @click="moveTransformUp(idx)">↑</button>
+                <button type="button" class="btn secondary sm" @click="editTransform(idx)">Edit</button>
                 <button type="button" class="btn danger sm" @click="removeTransform(idx)">Remove</button>
               </div>
             </div>
@@ -2585,7 +2677,7 @@
               <svg :else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/><path d="m13.58 13.61 4.42 4.39"/></svg>
             </span>
             <div>
-              <h2 id="stage-add-title">{{ TRIGGER_PROVIDERS[newTrigProvider].title }}</h2>
+              <h2 id="stage-add-title">{{ isEditing("triggers") ? TRIGGER_PROVIDERS[newTrigProvider].title.replace("Add", "Edit") : TRIGGER_PROVIDERS[newTrigProvider].title }}</h2>
               <div class="modal-head-sub">{{ TRIGGER_PROVIDERS[newTrigProvider].desc }}</div>
             </div>
           </div>
@@ -2932,7 +3024,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
-          <button type="button" class="btn" @click="submitAdd">Add trigger</button>
+          <button type="button" class="btn" @click="submitAdd">{{ isEditing("triggers") ? "Save trigger" : "Add trigger" }}</button>
         </div>
       </section>
       <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'fetches'">
@@ -3081,7 +3173,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
-          <button type="button" class="btn" @click="submitAdd">Add fetch</button>
+          <button type="button" class="btn" @click="submitAdd">{{ isEditing("fetches") ? "Save fetch" : "Add fetch" }}</button>
         </div>
       </section>
       <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'transforms'">
@@ -3197,7 +3289,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" @click="cancelAdd">Cancel</button>
-          <button type="button" class="btn" @click="submitAdd">Add transform</button>
+          <button type="button" class="btn" @click="submitAdd">{{ isEditing("transforms") ? "Save transform" : "Add transform" }}</button>
         </div>
       </section>
       <section class="sub-modal" role="dialog" aria-modal="true" aria-labelledby="stage-add-title" tabindex="-1" :if="activeTab === 'deliveries'">
