@@ -1,6 +1,8 @@
 import "./styles/deploymatic.css";
 import App from "./App.html";
+import { ignoreDragsOutside } from "./lib/outside.js";
 
+ignoreDragsOutside();
 App.mount("#app");
 
 // Secret fields are text inputs masked with -webkit-text-security (see
