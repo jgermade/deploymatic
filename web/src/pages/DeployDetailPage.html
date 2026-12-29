@@ -7,9 +7,16 @@
   let loading = true;
   let deploy = null;
   let steps = [];
+  let log = [];
   let canCancel = false;
   let canRollback = false;
   let errorMsg = "";
+
+  // One stage picked in the pipeline: the log shows only its lines.
+  let picked = "";
+  const pick = (id) => {
+    picked = picked === id ? "" : id;
+  };
 
   const load = async () => {
     loading = true;
@@ -18,6 +25,7 @@
       const data = await apiGet(`/api/admin/deploys/${deployId}`);
       deploy = data.deploy;
       steps = data.steps || [];
+      log = data.log || [];
       canCancel = Boolean(data.can_cancel);
       canRollback = Boolean(data.can_rollback);
     } catch (e) {
@@ -53,32 +61,102 @@
     }
   };
 
-  const stageClass = (stage) => {
-    if (!deploy) return "stage";
-    const s = deploy.status;
-    if (stage === 1) return "stage done"; // Trigger accepted & authorized
-    if (stage === 2) {
-      if (s === "queued") return "stage";
-      if (deploy.digest) return "stage done";
-      return s === "running" ? "stage active" : "stage fail";
-    }
-    if (stage === 3) {
-      if (s === "queued") return "stage";
-      if (s === "succeeded") return "stage done";
-      if (s === "running") return deploy.digest ? "stage active" : "stage";
-      return deploy.digest ? "stage done" : "stage";
-    }
-    if (s === "succeeded") return "stage done";
-    if (s === "failed" || s === "canceled") return "stage fail";
-    return "stage";
-  };
-
   const stepState = (step) => {
     if (step.succeeded !== null) return step.succeeded ? "succeeded" : "failed";
     return deploy.finished_at ? "not run" : "pending";
   };
 
-  await load();
+  const FIRST = { trigger: "Trigger", fetch: "Fetch", verify: "Verify" };
+  const STATES = { done: "Done", active: "Running", fail: "Failed", wait: "Pending", skip: "Not run" };
+  const TARGETS = { helm: "Helm", cloudflare_pages: "Cloudflare Pages", ssh: "SSH", s3: "S3", kubernetes: "Kubernetes", compose: "Docker Compose", script: "Script", webhook: "Webhook" };
+
+  const shortTime = (secs) => (secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`);
+
+  // What each stage says about itself, in a few words.
+  const stageNote = (id) => {
+    if (id === "trigger") return deploy.subject || deploy.issuer;
+    if (id === "fetch") {
+      const n = 1 + new Set(steps.map((s) => s.digest).filter((d) => d !== deploy.digest)).size;
+      return deploy.digest ? `${n} artifact${n === 1 ? "" : "s"}` : "Digests";
+    }
+    if (id === "verify") return "Signatures";
+    const digest = id.startsWith("step:") ? steps.find((s) => `step:${s.name}` === id)?.digest : deploy.digest;
+    return digest ? fmt.shortDigest(digest) : "Target";
+  };
+
+  // The stages of the deploy, in order, each with its state and how long it took. The log
+  // says where it is or stopped; a deploy older than the log only has its status.
+  const pipeline = () => {
+    const main = log.find((l) => l.stage.startsWith("main:"))?.stage || "main:";
+    const ids = ["trigger", "fetch", "verify", main, ...steps.map((s) => `step:${s.name}`)];
+    let at = Math.max(0, ...log.map((l) => ids.indexOf(l.stage)));
+    if (log.length === 0) {
+      const failed = steps.findIndex((s) => s.succeeded === false);
+      const inSteps = steps.some((s) => s.succeeded !== null);
+      at = failed >= 0 ? 4 + failed : inSteps ? 3 + steps.length : deploy.digest ? 3 : 1;
+    }
+    const state = (i) => {
+      const s = deploy.status;
+      if (s === "succeeded" || i === 0) return "done";
+      if (s === "queued") return "wait";
+      if (s === "canceled") return "skip";
+      if (i < at) return "done";
+      if (s === "failed") return i === at ? "fail" : "skip";
+      return i === Math.max(at, 1) ? "active" : "wait";
+    };
+    return ids.map((id, i) => {
+      const from = log.find((l) => l.stage === id)?.at;
+      const to = log.find((l) => l.stage === ids[i + 1] || l.stage === "finish")?.at;
+      const [kind, name] = id.split(/:(.*)/s);
+      return {
+        id,
+        title: FIRST[id] || (kind === "main" ? TARGETS[name] || name || "Delivery" : name),
+        note: stageNote(id),
+        state: state(i),
+        // The first one only waits for its turn.
+        time: i > 0 && from && to ? shortTime(to - from) : "",
+      };
+    });
+  };
+
+  // While it runs, the page follows it.
+  let timer = null;
+  const follow = async () => {
+    await load();
+    if (deploy && !deploy.finished_at) timer = window.setTimeout(follow, 2000);
+  };
+  $destroyed(() => window.clearTimeout(timer));
+
+  const logLines = (lines) => lines.map((l) => `${fmt.fmtTime(l.at)}  ${l.message}`).join("\n");
+
+  // Everything, as text: enough on its own for whoever it is sent to.
+  const logText = () =>
+    [
+      `Deploy #${deploy.id}: ${deploy.project} / ${deploy.environment}, ${deploy.version}, ${deploy.status}`,
+      `Requested ${fmt.fmtTime(deploy.requested_at)} by ${deploy.subject || "—"} (${deploy.issuer})`,
+      `Finished  ${fmt.fmtTime(deploy.finished_at)}`,
+      `Digest    ${deploy.digest || "—"}`,
+      ...steps.map((s) => `Then      ${s.name} (${stepState(s)}) ${s.digest}`),
+      ...(deploy.error ? [`Error     ${deploy.error}`] : []),
+      "",
+      log.length > 0
+        ? log.map((l) => `${fmt.fmtTime(l.at)}  [${l.stage}] ${l.message}`).join("\n")
+        : "No log: nothing was noted, or the deploy is older than the log.",
+    ].join("\n");
+
+  const copyLog = async () => {
+    try {
+      await navigator.clipboard.writeText(logText());
+      notify("ok", "Copied the log to the clipboard.");
+    } catch {
+      notify("err", "Could not copy to the clipboard.");
+    }
+  };
+
+  const shownLog = () =>
+    picked ? logLines(log.filter((l) => l.stage === picked)) || "Nothing noted in this stage." : logText();
+
+  await follow();
 </script>
 
 <main class="wrap view-enter">
@@ -109,54 +187,36 @@
       </div>
     </div>
 
-    <div class="stages">
-      <div :class="stageClass(1)"><span class="step-num">1</span>Trigger</div>
-      <div :class="stageClass(2)"><span class="step-num">2</span>Fetch</div>
-      <div :class="stageClass(3)"><span class="step-num">3</span>Transform</div>
-      <div :class="stageClass(4)">
-        <span class="step-num">4</span>{{ deploy.status === 'failed' ? 'Delivery failed' : deploy.status === 'canceled' ? 'Canceled' : 'Delivery' }}
-      </div>
-    </div>
-
-    <div class="meta-grid">
-      <div class="meta-item">
-        <div class="meta-label">Pinned digest</div>
-        <div class="meta-val">{{ deploy.digest || "—" }}</div>
-      </div>
-      <div class="meta-item" :each="step in steps">
-        <div class="meta-label">Then: {{ step.name }} ({{ stepState(step) }})</div>
-        <div class="meta-val">{{ step.digest }}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Issuer</div>
-        <div class="meta-val">{{ deploy.issuer }}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Subject / Actor</div>
-        <div class="meta-val">{{ deploy.subject || "—" }}</div>
-      </div>
-      <div class="meta-item" :if="deploy.claims?.trigger?.tag">
-        <div class="meta-label">Trigger tag</div>
-        <div class="meta-val">{{ deploy.claims.trigger.tag }}</div>
-      </div>
-      <div class="meta-item" :if="deploy.claims?.trigger?.branch">
-        <div class="meta-label">Trigger branch</div>
-        <div class="meta-val">{{ deploy.claims.trigger.branch }}</div>
-      </div>
-      <div class="meta-item" :if="deploy.claims?.trigger?.sha">
-        <div class="meta-label">Commit SHA</div>
-        <div class="meta-val">{{ deploy.claims.trigger.sha }}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Requested at</div>
-        <div class="meta-val">{{ fmt.fmtTime(deploy.requested_at) }}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Finished at</div>
-        <div class="meta-val">{{ fmt.fmtTime(deploy.finished_at) }}</div>
-      </div>
-    </div>
+    <ol class="pipeline" aria-label="Stages">
+      <li :each="st in pipeline()" :key="st.id" :class="`pipe-stage ${st.state}`">
+        <button type="button" class="pipe-node" :aria-pressed="picked === st.id ? 'true' : 'false'" @click="pick(st.id)">
+          <span class="pipe-icon" aria-hidden="true">
+            <svg :if="st.state === 'done'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            <svg :elseif="st.state === 'fail'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M17 7 7 17M7 7l10 10"/></svg>
+            <svg :elseif="st.state === 'active'" class="pipe-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 4a8 8 0 1 1-8 8"/></svg>
+            <svg :elseif="st.state === 'skip'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M7 12h10"/></svg>
+          </span>
+          <span class="pipe-title">{{ st.title }}</span>
+          <span class="pipe-note" :title="st.note">{{ st.note }}</span>
+          <span class="pipe-state">{{ STATES[st.state] }}{{ st.time ? ` · ${st.time}` : "" }}</span>
+        </button>
+      </li>
+    </ol>
 
     <div class="diag-box" :if="deploy.error">{{ deploy.error }}</div>
+
+    <section class="deploy-log" aria-labelledby="deploy-log-title">
+      <div class="deploy-log-head">
+        <h2 id="deploy-log-title">Log{{ picked ? ` · ${pipeline().find((st) => st.id === picked)?.title || ""}` : "" }}</h2>
+        <div class="row-actions">
+        <button type="button" class="btn ghost sm" :if="picked" @click="pick('')">Show all</button>
+        <button type="button" class="btn secondary sm" @click="copyLog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          Copy
+        </button>
+        </div>
+      </div>
+      <pre class="code-block" tabindex="0" aria-labelledby="deploy-log-title"><code>{{ shownLog() }}</code></pre>
+    </section>
   </div>
 </main>

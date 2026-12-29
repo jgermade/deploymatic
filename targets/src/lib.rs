@@ -20,7 +20,8 @@ pub mod webhook;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use deploymatic_artifact::RegistryCredentials;
 use deploymatic_config::Target;
@@ -118,6 +119,60 @@ impl TriggerContext {
     }
 }
 
+/// What a deploy did, for its log in the panel. Everybody who can see the deploy reads it:
+/// no credentials, and no raw output of the programs that targets run.
+#[derive(Debug, Clone, Default)]
+pub struct JobLog(Arc<Mutex<LogState>>);
+
+#[derive(Debug, Default)]
+struct LogState {
+    stage: String,
+    lines: Vec<LogLine>,
+}
+
+/// A line of a [`JobLog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    /// Seconds since the Unix epoch.
+    pub at: i64,
+    pub stage: String,
+    pub message: String,
+}
+
+impl JobLog {
+    const MAX_CHARS: usize = 1000;
+
+    /// The part of the deploy the next lines belong to.
+    pub fn enter(&self, stage: impl Into<String>) {
+        self.state().stage = stage.into();
+    }
+
+    /// Adds a line, with the current time.
+    pub fn note(&self, message: impl AsRef<str>) {
+        let message = message
+            .as_ref()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(Self::MAX_CHARS)
+            .collect();
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let mut state = self.state();
+        let stage = state.stage.clone();
+        state.lines.push(LogLine { at, stage, message });
+    }
+
+    /// Takes out the lines noted since the last time.
+    pub fn take(&self) -> Vec<LogLine> {
+        std::mem::take(&mut self.state().lines)
+    }
+
+    fn state(&self) -> MutexGuard<'_, LogState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// One artifact to deploy to one project/environment.
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -139,6 +194,7 @@ pub struct Job {
     pub fetch: Option<FetchSource>,
     /// Registry credentials that came with the deploy; they win over the configured ones.
     pub registries: RegistryCredentials,
+    pub log: JobLog,
 }
 
 impl Job {
@@ -320,9 +376,10 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     no_cache,
                     acl: *acl,
                 };
-                s3::sync(&self.artifacts, &self.objects, bucket, job)
-                    .await
-                    .map(|_| ())
+                let report = s3::sync(&self.artifacts, &self.objects, bucket, job).await?;
+                job.log
+                    .note(format!("s3: {} files uploaded", report.uploaded.len()));
+                Ok(())
             }
             Target::Webhook {
                 url,
@@ -378,7 +435,7 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     api_token: &token,
                 };
                 let files = s3::prepare_files(&self.artifacts, job).await?;
-                cloudflare_pages::deploy(
+                let report = cloudflare_pages::deploy(
                     cloudflare_pages::API_BASE,
                     destination,
                     &files,
@@ -386,8 +443,18 @@ impl<A: ArtifactSource, S: ObjectStore> TargetRunner for Runner<A, S> {
                     timeout,
                     cloudflare_pages::Pace::default(),
                 )
-                .await
-                .map(|_| ())
+                .await?;
+                job.log.note(format!(
+                    "cloudflare pages: project {project}, {}: deployment {} is live at {}, {} files, {} new",
+                    branch
+                        .as_deref()
+                        .map_or("production".into(), |b| format!("branch {b}")),
+                    report.deployment_id,
+                    report.url.as_deref().unwrap_or("an unknown address"),
+                    report.files,
+                    report.uploaded,
+                ));
+                Ok(())
             }
             Target::Kubernetes {
                 namespace,

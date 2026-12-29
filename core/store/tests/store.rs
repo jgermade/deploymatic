@@ -1,7 +1,7 @@
 use deploymatic_config::AdminRole;
 use deploymatic_store::{
-    AdminSession, Denial, NewDeploy, NextToken, SETUP_TOKEN_SETTING, SealError, SecretsKey,
-    SessionDevice, Status, Store, StoreError,
+    AdminSession, Denial, LogLine, NewDeploy, NextToken, SETUP_TOKEN_SETTING, SealError,
+    SecretsKey, SessionDevice, Status, Store, StoreError,
 };
 use serde_json::json;
 
@@ -766,7 +766,7 @@ fn schema_v4_database_gains_passkey_detail_columns() {
              ALTER TABLE admin_passkeys DROP COLUMN last_used_device;
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'u', 'cred-old', 'Old key', '{}', 10);
-             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 4;",
+             DROP TABLE deploy_log; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 4;",
         )
         .expect("downgrade");
     }
@@ -802,7 +802,7 @@ fn v5_database_migrates_and_stores_secrets() {
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         conn.execute_batch(
-            "DROP TABLE managed_secrets; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 5;",
+            "DROP TABLE managed_secrets; DROP TABLE deploy_log; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; PRAGMA user_version = 5;",
         )
         .expect("downgrade");
     }
@@ -890,7 +890,7 @@ fn v6_database_keeps_its_targets_and_accepts_cloudflare_pages() {
              );
              INSERT INTO ssh_keys VALUES ('prod', 'pub', '/keys/prod', 'SHA256:x', 1, 'ops@example.com');
              INSERT INTO managed_targets VALUES ('web', 'ssh', '{\"host\":\"h\"}', 'prod', 7, 'ops@example.com');
-             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 6;",
+             DROP TABLE deploy_log; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 6;",
         )
         .expect("downgrade");
     }
@@ -988,7 +988,7 @@ fn v7_database_keeps_users_and_passkeys() {
              INSERT INTO admin_sessions VALUES ('old', 'ops@example.com', 'csrf', 5, 99999999999);
              INSERT INTO admin_passkeys (email, user_uuid, credential_id, name, passkey_json, created_at)
                VALUES ('ops@example.com', 'uuid-ops', 'cred', 'Laptop', '{}', 10);
-             DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 7;",
+             DROP TABLE deploy_log; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 7;",
         )
         .expect("downgrade");
     }
@@ -1045,7 +1045,7 @@ fn steps_are_recorded_in_order_and_added_to_a_v8_database() {
     drop(Store::open(&path).expect("create"));
     rusqlite::Connection::open(&path)
         .expect("open")
-        .execute_batch("DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 8;")
+        .execute_batch("DROP TABLE deploy_log; DROP TABLE deploy_steps; ALTER TABLE admin_settings DROP COLUMN sealed; ALTER TABLE managed_secrets DROP COLUMN sealed; PRAGMA user_version = 8;")
         .expect("downgrade");
     let store = Store::open(&path).expect("migrate");
 
@@ -1079,6 +1079,21 @@ fn steps_are_recorded_in_order_and_added_to_a_v8_database() {
         .collect();
     assert_eq!(seen, [("web", Some(true)), ("cdn", None)]);
     assert!(store.finish_step(id, "missing", true).is_err());
+
+    assert!(store.log(id).expect("log").is_empty());
+    let line = |at, text: &str| LogLine {
+        at,
+        stage: "fetch".into(),
+        message: text.to_owned(),
+    };
+    store
+        .add_log(id, &[line(5, "first"), line(5, "second")])
+        .expect("add");
+    store.add_log(id, &[line(4, "third")]).expect("add");
+    let log = store.log(id).expect("log");
+    assert!(log.iter().all(|l| l.stage == "fetch"));
+    let seen: Vec<_> = log.iter().map(|l| (l.at, l.message.as_str())).collect();
+    assert_eq!(seen, [(5, "first"), (5, "second"), (4, "third")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

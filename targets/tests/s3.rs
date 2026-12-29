@@ -22,6 +22,7 @@ fn job() -> Job {
         ssh_identity_file: None,
         fetch: None,
         registries: Default::default(),
+        log: Default::default(),
     }
 }
 

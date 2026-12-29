@@ -886,6 +886,14 @@ async fn deploy_detail_get<B: Backends>(
         }
     };
 
+    let log = match app.with_store(move |s| s.log(id)).await {
+        Ok(log) => log,
+        Err(e) => {
+            tracing::error!(error = %e, deploy_id = id, "cannot load deploy log");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.");
+        }
+    };
+
     let can_operate = matches!(auth.role, AdminRole::Owner | AdminRole::Admin);
     let can_cancel = can_operate && deploy.status == Status::Queued;
     let can_rollback = can_operate && deploy.status == Status::Succeeded && deploy.digest.is_some();
@@ -893,6 +901,7 @@ async fn deploy_detail_get<B: Backends>(
     json_ok(json!({
         "deploy": DeployDto::from(&deploy),
         "steps": steps,
+        "log": log,
         "can_cancel": can_cancel,
         "can_rollback": can_rollback,
     }))

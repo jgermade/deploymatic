@@ -27,7 +27,9 @@ use deploymatic_oidc::{JwksFetcher, TokenVerifier};
 use deploymatic_store::Store;
 
 pub use api::router;
-pub use deploymatic_targets::{FetchSource, Job, TargetRunner, TransformStep, TriggerContext};
+pub use deploymatic_targets::{
+    FetchSource, Job, JobLog, TargetRunner, TransformStep, TriggerContext,
+};
 pub use github::{
     DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter, NoopReporter,
     OptionalGitHubReporter,

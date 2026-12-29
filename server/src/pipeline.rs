@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use deploymatic_artifact::{Digest, RegistryCredentials, Resolver, SignatureVerifier};
 use deploymatic_config::{CosignIdentity, Environment, NotificationEvent, Project, Target};
-use deploymatic_store::Status;
+use deploymatic_store::{LogLine, Status};
 
 use crate::github::{DeploymentReporter, DeploymentState, DeploymentTarget, GitHubReporter};
 use crate::notify::{DeployEvent, Notifier};
-use crate::{App, Backends, Job, TargetRunner, TriggerContext, db_time, now};
+use crate::{App, Backends, Job, JobLog, TargetRunner, TriggerContext, db_time, now};
 
 /// A deploy accepted by the API or admin rollback, waiting to run.
 pub(crate) struct Accepted {
@@ -32,6 +32,23 @@ pub(crate) struct Accepted {
 /// Runs one accepted deploy to completion and records the outcome.
 pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     let id = deploy.id;
+    let log = JobLog::default();
+    log.enter("trigger");
+    log.note(format!(
+        "deploymatic {}: deploy #{id} of {} to {}, version {}, requested by {} ({}{})",
+        crate::version::VERSION,
+        deploy.project,
+        deploy.environment,
+        deploy.version,
+        deploy.actor,
+        match deploy.trigger.kind.as_str() {
+            "" => "manual",
+            kind => kind,
+        },
+        deploy
+            .rollback_of
+            .map_or(String::new(), |source| format!(", repeats #{source}")),
+    ));
     let gh_context = resolve_github_context(&app, &deploy);
     let github = match &gh_context {
         Some((repo, _)) => github_reporter(&app, id, repo).await,
@@ -50,6 +67,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
                 Ok(created_id) => created_id,
                 Err(e) => {
                     tracing::warn!(deploy = id, repo = %repo, error = %e, "GitHub create deployment failed");
+                    log.note(format!("cannot create a GitHub deployment of {repo}: {e}"));
                     None
                 }
             }
@@ -59,7 +77,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     };
 
     if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
-        report_best_effort(
+        let _ = report_best_effort(
             &github,
             id,
             repo,
@@ -85,8 +103,10 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
         Ok(true) => {}
         Ok(false) => {
             tracing::info!(deploy = id, "queued deploy was canceled before starting");
+            log.note("canceled before starting");
+            flush(&app, id, &log).await;
             if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
-                report_best_effort(
+                let _ = report_best_effort(
                     &github,
                     id,
                     repo,
@@ -117,7 +137,7 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
     }
 
     if let (Some((repo, _)), Some(gh_id)) = (&gh_context, gh_deployment_id) {
-        report_best_effort(
+        let _ = report_best_effort(
             &github,
             id,
             repo,
@@ -128,12 +148,24 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
         .await;
     }
 
-    let result = execute(&app, &deploy).await;
+    let result = execute(&app, &deploy, &log).await;
     let error = result.err();
     match &error {
         None => tracing::info!(deploy = id, "deploy succeeded"),
         Some(e) => tracing::warn!(deploy = id, error = %e, "deploy failed"),
     }
+    // In the stage that failed.
+    if let Some(e) = &error {
+        log.note(format!("failed: {e}"));
+    }
+    log.enter("finish");
+    log.note(if error.is_none() {
+        "succeeded"
+    } else {
+        "failed"
+    });
+    // Before the result, so that a finished deploy has its log.
+    flush(&app, id, &log).await;
     let finished_at = db_time(now());
     let store_error = error.clone();
     if let Err(e) = app
@@ -154,7 +186,19 @@ pub(crate) async fn run<B: Backends>(app: Arc<App<B>>, deploy: Accepted) {
                 format!("Deploy #{id} failed: {e}"),
             ),
         };
-        report_best_effort(&github, id, repo, gh_id, state, &desc).await;
+        let word = state.as_str();
+        log.note(
+            match report_best_effort(&github, id, repo, gh_id, state, &desc).await {
+                Ok(()) if github.is_enabled() => {
+                    format!("GitHub deployment {gh_id} of {repo} marked as {word}")
+                }
+                Ok(()) => format!(
+                    "GitHub deployment {gh_id} of {repo} not marked: no GitHub App reaches it"
+                ),
+                Err(e) => format!("cannot mark GitHub deployment {gh_id} of {repo}: {e}"),
+            },
+        );
+        flush(&app, id, &log).await;
     }
 
     let stored_digest = app
@@ -205,6 +249,13 @@ enum Reporter<'a, R> {
 }
 
 impl<R: DeploymentReporter> DeploymentReporter for Reporter<'_, R> {
+    fn is_enabled(&self) -> bool {
+        match self {
+            Self::Configured(r) => r.is_enabled(),
+            Self::Panel(r) => r.is_enabled(),
+        }
+    }
+
     async fn create_deployment(
         &self,
         target: &DeploymentTarget<'_>,
@@ -261,11 +312,11 @@ async fn report_best_effort<R: DeploymentReporter>(
     gh_id: u64,
     state: DeploymentState,
     description: &str,
-) {
-    if let Err(e) = reporter
+) -> Result<(), String> {
+    let result = reporter
         .report_status(repo, gh_id, state, description)
-        .await
-    {
+        .await;
+    if let Err(e) = &result {
         tracing::warn!(
             deploy = deploy_id,
             github_deployment = gh_id,
@@ -274,10 +325,68 @@ async fn report_best_effort<R: DeploymentReporter>(
             "GitHub deployment status report failed"
         );
     }
+    result
 }
 
-async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), String> {
+/// Saves the lines noted since the last time. A deploy goes on without its log.
+async fn flush<B: Backends>(app: &App<B>, id: i64, log: &JobLog) {
+    let lines: Vec<_> = log
+        .take()
+        .into_iter()
+        .map(|line| LogLine {
+            at: line.at,
+            stage: line.stage,
+            message: line.message,
+        })
+        .collect();
+    if let Err(e) = app.with_store(move |s| s.add_log(id, &lines)).await {
+        tracing::error!(deploy = id, error = %e, "cannot record the deploy's log");
+    }
+}
+
+/// A target's type, as the configuration writes it.
+fn kind(target: &Target) -> &'static str {
+    match target {
+        Target::Ssh { .. } => "ssh",
+        Target::Compose { .. } => "compose",
+        Target::S3 { .. } => "s3",
+        Target::Script { .. } => "script",
+        Target::Webhook { .. } => "webhook",
+        Target::CloudflarePages { .. } => "cloudflare_pages",
+        Target::Kubernetes { .. } => "kubernetes",
+        Target::Helm { .. } => "helm",
+    }
+}
+
+/// Runs one target and notes how it went. `name` is `None` for the main one.
+async fn deliver<B: Backends>(
+    app: &App<B>,
+    name: Option<&str>,
+    target: &Target,
+    job: &Job,
+) -> Result<(), String> {
+    let kind = kind(target);
+    job.log.enter(match name {
+        None => format!("main:{kind}"),
+        Some(name) => format!("step:{name}"),
+    });
+    job.log.note(match job.transforms.len() {
+        0 => format!("{kind} starts"),
+        n => format!("{kind} starts, with {n} transforms of the files"),
+    });
+    flush(app, job.deploy_id, &job.log).await;
+    let started = std::time::Instant::now();
+    let result = app.runner.run(target, job).await;
+    let secs = started.elapsed().as_secs();
+    let end = if result.is_ok() { "done" } else { "failed" };
+    job.log.note(format!("{kind} {end} after {secs} s"));
+    flush(app, job.deploy_id, &job.log).await;
+    result
+}
+
+async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted, log: &JobLog) -> Result<(), String> {
     let id = deploy.id;
+    log.enter("fetch");
     let config = app.config();
     let project = config
         .projects
@@ -293,6 +402,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
     let digest = match &deploy.pinned_digest {
         Some(pinned) => {
             // Already claimed into `Status::Verifying`; digest is fixed and never re-resolved.
+            log.note(format!("{image}@{pinned}, pinned"));
             pinned.clone()
         }
         None => {
@@ -307,10 +417,13 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
                 .await
                 .map_err(|e| e.to_string())?;
             tracing::info!(deploy = id, %image, version = %deploy.version, %digest, "tag resolved");
+            log.note(format!("{image}:{tag} is {digest}"));
             digest
         }
     };
-    let steps = resolve_steps(app, deploy, project, environment, &digest).await?;
+    let steps = resolve_steps(app, deploy, project, environment, &digest, log).await?;
+    log.enter("verify");
+    flush(app, id, log).await;
     if deploy.pinned_digest.is_none() {
         set_status(app, id, Status::Verifying).await?;
     }
@@ -319,12 +432,20 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         .verify(image, &digest, &project.artifact.cosign, &deploy.registries)
         .await
         .map_err(|e| e.to_string())?;
+    let signed = |image: &str, digest: &Digest, by: &CosignIdentity| {
+        log.note(format!(
+            "{image}@{digest} signed by {} ({})",
+            by.identity, by.issuer
+        ));
+    };
+    signed(image, &digest, &project.artifact.cosign);
     // Every artifact is checked before anything is delivered.
     for step in &steps {
         app.signatures
             .verify(step.image, &step.digest, step.cosign, &deploy.registries)
             .await
             .map_err(|e| format!("step {}: {e}", step.name))?;
+        signed(step.image, &step.digest, step.cosign);
     }
 
     set_status(app, id, Status::Deploying).await?;
@@ -348,8 +469,9 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
         ssh_identity_file: app.ssh_identity_for(&deploy.project, &deploy.environment, None),
         fetch,
         registries: deploy.registries.clone(),
+        log: log.clone(),
     };
-    app.runner.run(&environment.target, &job).await?;
+    deliver(app, None, &environment.target, &job).await?;
 
     for step in &steps {
         let job = Job {
@@ -373,7 +495,7 @@ async fn execute<B: Backends>(app: &App<B>, deploy: &Accepted) -> Result<(), Str
             },
             ..job.clone()
         };
-        let result = app.runner.run(step.target, &job).await;
+        let result = deliver(app, Some(step.name), step.target, &job).await;
         let (name, succeeded) = (step.name.to_owned(), result.is_ok());
         if let Err(e) = app
             .with_store(move |s| s.finish_step(id, &name, succeeded))
@@ -416,6 +538,7 @@ async fn resolve_steps<'a, B: Backends>(
     project: &'a Project,
     environment: &'a Environment,
     main_digest: &Digest,
+    log: &JobLog,
 ) -> Result<Vec<ResolvedStep<'a>>, String> {
     if environment.then.is_empty() {
         return Ok(Vec::new());
@@ -448,6 +571,7 @@ async fn resolve_steps<'a, B: Backends>(
                     }
                 }
                 .map_err(|e| format!("step {name}: {e}"))?;
+                log.note(format!("{}@{digest} for {name}", artifact.image));
                 let cosign = artifact.cosign.as_ref().unwrap_or(&project.artifact.cosign);
                 (artifact.image.as_str(), digest, cosign)
             }

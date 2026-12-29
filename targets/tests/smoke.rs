@@ -104,6 +104,7 @@ async fn docker_compose_real_pull_and_up_wait() {
         ssh_identity_file: None,
         fetch: None,
         registries: Default::default(),
+        log: Default::default(),
     };
     let runner = Runner::new(tools);
     let target = Target::Compose {
@@ -277,6 +278,7 @@ async fn ssh_real_sshd_with_command_pinning() {
         ssh_identity_file: None,
         fetch: None,
         registries: Default::default(),
+        log: Default::default(),
     };
     let target = Target::Ssh {
         host: "127.0.0.1".into(),
