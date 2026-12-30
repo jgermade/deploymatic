@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use base64::Engine as _;
 use deploymatic_config::RegistryAuthConfig;
+use oci_client::client::ClientConfig;
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use regex::Regex;
@@ -245,7 +246,10 @@ pub trait SignatureVerifier: Send + Sync {
 /// Resolves tags with the OCI distribution API (using configured registry
 /// credentials when present, or anonymous access otherwise).
 pub struct OciResolver {
-    client: Client,
+    /// Makes the configuration of a client for each use. A client keeps the first
+    /// credentials it gets for a registry, whatever it is given later, and each deploy can
+    /// bring its own.
+    config: fn() -> ClientConfig,
     credentials: RegistryCredentials,
 }
 
@@ -255,13 +259,21 @@ impl OciResolver {
     }
 
     pub fn with_credentials(credentials: RegistryCredentials) -> Self {
-        let config = oci_client::client::ClientConfig {
+        let config = || ClientConfig {
             connect_timeout: Some(std::time::Duration::from_secs(10)),
             read_timeout: Some(std::time::Duration::from_secs(30)),
             ..Default::default()
         };
+        Self::with_config_and_credentials(config, credentials)
+    }
+
+    /// A resolver with a custom client configuration (e.g. plain HTTP in tests).
+    pub fn with_config_and_credentials(
+        config: fn() -> ClientConfig,
+        credentials: RegistryCredentials,
+    ) -> Self {
         Self {
-            client: Client::new(config),
+            config,
             credentials,
         }
     }
@@ -283,8 +295,7 @@ impl Resolver for OciResolver {
         let (registry, repository) = split_image(image)?;
         let reference = Reference::with_tag(registry.into(), repository.into(), tag.into());
         let auth = self.credentials.with(job).auth_for_registry(registry);
-        let digest = self
-            .client
+        let digest = Client::new((self.config)())
             .fetch_manifest_digest(&reference, &auth)
             .await
             .map_err(|e| ArtifactError::Resolve {

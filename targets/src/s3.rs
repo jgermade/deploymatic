@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use deploymatic_artifact::RegistryCredentials;
+use oci_client::client::ClientConfig;
 use oci_client::manifest::OciManifest;
 use oci_client::{Client, Reference};
 
@@ -444,7 +445,10 @@ pub async fn sync<A: ArtifactSource, S: ObjectStore>(
 
 /// Reads ORAS-style file artifacts from an OCI registry (anonymous access).
 pub struct OciArtifactSource {
-    client: Client,
+    /// Makes the configuration of a client for each use. A client keeps the first
+    /// credentials it gets for a registry, whatever it is given later, and each deploy can
+    /// bring its own.
+    config: fn() -> ClientConfig,
     credentials: RegistryCredentials,
 }
 
@@ -454,29 +458,26 @@ impl OciArtifactSource {
     }
 
     pub fn with_credentials(credentials: RegistryCredentials) -> Self {
-        let config = oci_client::client::ClientConfig {
+        let config = || ClientConfig {
             connect_timeout: Some(std::time::Duration::from_secs(10)),
             read_timeout: Some(std::time::Duration::from_secs(60)),
             ..Default::default()
         };
-        Self {
-            client: Client::new(config),
-            credentials,
-        }
+        Self::with_config_and_credentials(config, credentials)
     }
 
     /// A source with a custom client configuration (e.g. plain HTTP in tests).
-    pub fn with_config(config: oci_client::client::ClientConfig) -> Self {
+    pub fn with_config(config: fn() -> ClientConfig) -> Self {
         Self::with_config_and_credentials(config, RegistryCredentials::default())
     }
 
     /// A source with custom client configuration and private registry credentials.
     pub fn with_config_and_credentials(
-        config: oci_client::client::ClientConfig,
+        config: fn() -> ClientConfig,
         credentials: RegistryCredentials,
     ) -> Self {
         Self {
-            client: Client::new(config),
+            config,
             credentials,
         }
     }
@@ -530,8 +531,8 @@ impl ArtifactSource for OciArtifactSource {
         let auth = self.credentials.with(job).auth_for_registry(registry);
 
         // The client checks the manifest body against `digest`.
-        let (manifest, manifest_digest) = self
-            .client
+        let client = Client::new((self.config)());
+        let (manifest, manifest_digest) = client
             .pull_manifest(&reference, &auth)
             .await
             .map_err(|e| format!("cannot fetch manifest {image}@{digest}: {e}"))?;
@@ -571,7 +572,7 @@ impl ArtifactSource for OciArtifactSource {
                 limit,
             };
             // The client checks the blob against the layer digest.
-            self.client
+            client
                 .pull_blob(&reference, layer, &mut sink)
                 .await
                 .map_err(|e| format!("cannot fetch {path:?}: {e}"))?;
